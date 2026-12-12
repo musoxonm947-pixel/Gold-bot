@@ -178,10 +178,6 @@ async def cmd_start(message: types.Message):
     await message.answer("⏳ 1–11 darslar asosida bozor avtomatik hisoblanmoqda...")
     r = await asyncio.to_thread(QuantEngine.analyze)
     if r:
-        await message.answer(make_msg(r, "✅ **1–11 DARSLAR: TO'LIQ AVTO-TAHLIL**"), parse_mode="Markdown")
-    else:
-        await message.answer("⚠️ Ma'lumot yuklanmoqda, birozdan so'ng avtomatik yuboriladi.")
-
 async def scanner():
     last_sig, last_day = "", ""
     while True:
@@ -208,4 +204,37 @@ async def scanner():
                         sig = f"🚨 **SELL SIGNAL:** `${real}`\nKirish: `{r['s_ent']}` (Strax: `{r['d9_s']}`)\nSL: `{r['s_sl']}` | TP1: `{r['s_tp1']}` | BE: `{r['s_be']}`"
 
                     if sig and sig != last_sig:
-          
+                        for u in users:
+                            try:
+                                await bot.send_message(u, sig, parse_mode="Markdown")
+                            except Exception:
+                                pass
+                        last_sig = sig
+        except Exception as e:
+            logging.error(f"Scanner xatosi: {e}")
+        await asyncio.sleep(60)
+
+
+async def health_check(request):
+    return web.Response(text="Bot ishlamoqda!")
+
+
+async def main():
+    init_db()
+    asyncio.create_task(scanner())
+
+    app = web.Application()
+    app.router.add_get("/", health_check)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, "0.0.0.0", PORT)
+    await site.start()
+
+    logging.info(f"Server {PORT}-portda ishga tushdi...")
+    await bot.delete_webhook(drop_pending_updates=True)
+    await dp.start_polling(bot)
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
+                                
