@@ -139,3 +139,4 @@ async def main():
     await web.TCPSite(runner, "0.0.0.0", PORT).start()
     await bot.delete_webhook(drop_pending_updates=True)
     await dp.start_polling(bot)
+    asyncio.run(main())
