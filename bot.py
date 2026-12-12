@@ -16,11 +16,13 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(
 bot = Bot(token=BOT_TOKEN)
 dp = Dispatcher()
 
+
 def init_db():
     conn = sqlite3.connect("quant_11.db")
     conn.execute("CREATE TABLE IF NOT EXISTS users (user_id INTEGER PRIMARY KEY)")
     conn.commit()
     conn.close()
+
 
 def add_user(uid: int):
     conn = sqlite3.connect("quant_11.db")
@@ -28,11 +30,13 @@ def add_user(uid: int):
     conn.commit()
     conn.close()
 
+
 def get_users():
     conn = sqlite3.connect("quant_11.db")
     rows = [r[0] for r in conn.execute("SELECT user_id FROM users").fetchall()]
     conn.close()
     return rows
+
 
 def get_swings(df, n=3):
     highs, lows = df['High'].values, df['Low'].values
@@ -52,6 +56,7 @@ def get_swings(df, n=3):
     if len(s_highs) < n:
         s_highs = [float(x) for x in df['High'].tail(n).values]
     return s_lows, s_highs
+
 
 class QuantEngine:
     @staticmethod
@@ -150,6 +155,7 @@ class QuantEngine:
             logging.error(f"Tahlil xatosi: {e}")
             return None
 
+
 def make_msg(r: dict, title: str):
     z_str = " -> ".join([f"`{x}`" for x in r["z_up"]])
     return (
@@ -172,12 +178,18 @@ def make_msg(r: dict, title: str):
         f"🏛 **Fundamental (5-Dars):** `$1,500 - $1,800`"
     )
 
+
 @dp.message(CommandStart())
 async def cmd_start(message: types.Message):
     add_user(message.from_user.id)
     await message.answer("⏳ 1–11 darslar asosida bozor avtomatik hisoblanmoqda...")
     r = await asyncio.to_thread(QuantEngine.analyze)
     if r:
+        await message.answer(make_msg(r, "✅ **1–11 DARSLAR: TO'LIQ AVTO-TAHLIL**"), parse_mode="Markdown")
+    else:
+        await message.answer("⚠️ Ma'lumot yuklanmoqda, birozdan so'ng avtomatik yuboriladi.")
+
+
 async def scanner():
     last_sig, last_day = "", ""
     while True:
@@ -204,37 +216,4 @@ async def scanner():
                         sig = f"🚨 **SELL SIGNAL:** `${real}`\nKirish: `{r['s_ent']}` (Strax: `{r['d9_s']}`)\nSL: `{r['s_sl']}` | TP1: `{r['s_tp1']}` | BE: `{r['s_be']}`"
 
                     if sig and sig != last_sig:
-                        for u in users:
-                            try:
-                                await bot.send_message(u, sig, parse_mode="Markdown")
-                            except Exception:
-                                pass
-                        last_sig = sig
-        except Exception as e:
-            logging.error(f"Scanner xatosi: {e}")
-        await asyncio.sleep(60)
-
-
-async def health_check(request):
-    return web.Response(text="Bot ishlamoqda!")
-
-
-async def main():
-    init_db()
-    asyncio.create_task(scanner())
-
-    app = web.Application()
-    app.router.add_get("/", health_check)
-    runner = web.AppRunner(app)
-    await runner.setup()
-    site = web.TCPSite(runner, "0.0.0.0", PORT)
-    await site.start()
-
-    logging.info(f"Server {PORT}-portda ishga tushdi...")
-    await bot.delete_webhook(drop_pending_updates=True)
-    await dp.start_polling(bot)
-
-
-if __name__ == "__main__":
-    asyncio.run(main())
-                                
+            
