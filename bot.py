@@ -27,11 +27,9 @@ def check_user(uid):
     if ADMIN_ID != 0 and uid == ADMIN_ID:
         db_exec("INSERT OR REPLACE INTO users VALUES (?, 1, 1)", (uid,))
         return 1
-
     r = db_exec("SELECT approved FROM users WHERE user_id=?", (uid,), True)
     if r:
         return r[0][0]
-
     has_adm = db_exec("SELECT 1 FROM users WHERE is_admin=1", (), True)
     is_adm = 1 if (ADMIN_ID == 0 and not has_adm) else 0
     db_exec("INSERT INTO users VALUES (?, ?, ?)", (uid, is_adm, is_adm))
@@ -118,8 +116,7 @@ async def send_analysis_to_user(chat_id: int):
         await bot.send_message(chat_id, make_msg(r, "✅ **1–11 DARSLAR: SPOT & FUTURES**"), parse_mode="Markdown")
     else:
         await bot.send_message(chat_id, "⚠️ Hozircha bozor ma'lumotlarini yuklab bo'lmadi.")
-
-@dp.message(CommandStart())
+        @dp.message(CommandStart())
 async def cmd_start(m: types.Message):
     uid = m.from_user.id
     await m.answer("👋 **Assalomu aleykum, MUSOXON MAXMUDOV botiga xush kelibsiz!**", parse_mode="Markdown")
@@ -134,12 +131,7 @@ async def cmd_start(m: types.Message):
                 InlineKeyboardButton(text="❌ Rad", callback_data=f"no_{uid}")
             ]])
             try:
-                await bot.send_message(
-                    adm,
-                    f"🆕 **Yangi qo'shilish so'rovi:**\n👤 Ism: {m.from_user.full_name}\n🔗 {username}\n🆔 ID: `{uid}`",
-                    reply_markup=kb,
-                    parse_mode="Markdown"
-                )
+                await bot.send_message(adm, f"🆕 **Yangi qo'shilish so'rovi:**\n👤 Ism: {m.from_user.full_name}\n🔗 {username}\n🆔 ID: `{uid}`", reply_markup=kb, parse_mode="Markdown")
             except Exception as e:
                 logging.error(f"Adminga xabar ketmadi: {e}")
         return
@@ -151,13 +143,11 @@ async def handle_cb(cb: types.CallbackQuery):
     is_admin = (ADMIN_ID != 0 and cb.from_user.id == ADMIN_ID) or (is_adm_db and is_adm_db[0][0] == 1)
     if not is_admin:
         return await cb.answer("Ruxsat yo'q!", show_alert=True)
-
     act, tid_str = cb.data.split("_")
     tid = int(tid_str)
     db_exec("UPDATE users SET approved=? WHERE user_id=?", (1 if act == "ok" else 0, tid))
     await cb.message.edit_text(f"{cb.message.text}\n\n{'✅ RUXSAT BERILDI!' if act == 'ok' else '❌ RAD ETILDI!'}")
     await cb.answer()
-
     if act == "ok":
         try:
             await bot.send_message(tid, "🎉 **Admin sizga ruxsat berdi!** Ma'lumotlar yuborilmoqda...", parse_mode="Markdown")
@@ -186,10 +176,38 @@ async def scanner():
                         except Exception:
                             pass
                     last_day = day
-
                 gc, xau, sid, sm, fm = r["gc"], r["xau"], None, None, None
                 if abs(gc - r["gb"]) <= 1.5 or abs(gc - r["gd9b"]) <= 1.5 or (r["tr"] == "BUY" and r["td"] == "BUY"):
                     sid = f"BUY_{r['xb']}"
                     sm = f"🟡 **BU SPOT SIGNAL (XAU/USD) — 🟢 BUY**\n💰 Spot: `${xau}` | Kirish: `{r['xb']}` *(Strax: `{r['xd9b']}`)*\n🛑 SL: `{r['xbs']}` | 🛡 BE: `{r['xbbe']}` | ✅ TP1: `{r['xbt1']}` | 🚀 TP2: `{r['xbt2']}`"
                     fm = f"🟠 **BU FUTURES SIGNAL (GC=F) — 🟢 BUY**\n💰 Futures: `${gc}` | Kirish: `{r['gb']}` *(Strax: `{r['gd9b']}`)*\n🛑 SL: `{r['gbs']}` | 🛡 BE: `{r['gbbe']}` | ✅ TP1: `{r['gbt1']}` | 🚀 TP2: `{r['gbt2']}`"
-                    
+                elif abs(gc - r["gs"]) <= 1.5 or abs(gc - r["gd9s"]) <= 1.5 or (r["tr"] == "SELL" and r["td"] == "SELL"):
+                    sid = f"SELL_{r['xs']}"
+                    sm = f"🟡 **BU SPOT SIGNAL (XAU/USD) — 🔴 SELL**\n💰 Spot: `${xau}` | Kirish: `{r['xs']}` *(Strax: `{r['xd9s']}`)*\n🛑 SL: `{r['xss']}` | 🛡 BE: `{r['xsbe']}` | ✅ TP1: `{r['xst1']}` | 🚀 TP2: `{r['xst2']}`"
+                    fm = f"🟠 **BU FUTURES SIGNAL (GC=F) — 🔴 SELL**\n💰 Futures: `${gc}` | Kirish: `{r['gs']}` *(Strax: `{r['gd9s']}`)*\n🛑 SL: `{r['gss']}` | 🛡 BE: `{r['gsbe']}` | ✅ TP1: `{r['gst1']}` | 🚀 TP2: `{r['gst2']}`"
+                if sid and sid != last_sig:
+                    for u in users:
+                        try:
+                            await bot.send_message(u, sm, parse_mode="Markdown")
+                            await bot.send_message(u, fm, parse_mode="Markdown")
+                        except Exception:
+                            pass
+                    last_sig = sid
+        except Exception as e:
+            logging.error(f"Scanner: {e}")
+        await asyncio.sleep(60)
+
+async def main():
+    db_exec("CREATE TABLE IF NOT EXISTS users (user_id INTEGER PRIMARY KEY, approved INTEGER DEFAULT 0, is_admin INTEGER DEFAULT 0)")
+    if ADMIN_ID != 0:
+        db_exec("INSERT OR REPLACE INTO users VALUES (?, 1, 1)", (ADMIN_ID,))
+    await bot.set_my_commands([BotCommand(command="start", description="Bozor tahlilini boshlash")])
+    app = web.Application()
+    app.router.add_get("/", lambda req: web.Response(text="OK"))
+    runner = web.AppRunner(app)
+    await runner.setup()
+    await web.TCPSite(runner, "0.0.0.0", PORT).start()
+    await bot.delete_webhook(drop_pending_updates=True)
+    await asyncio.gather(scanner(), dp.start_polling(bot))
+
+asyncio.run(main())
