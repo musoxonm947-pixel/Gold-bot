@@ -146,3 +146,16 @@ async def scanner():
         await asyncio.sleep(60)
 
 async def main():
+    db_exec("CREATE TABLE IF NOT EXISTS users (user_id INTEGER PRIMARY KEY, approved INTEGER DEFAULT 0, is_admin INTEGER DEFAULT 0)")
+    if ADMIN_ID != 0:
+        db_exec("INSERT OR REPLACE INTO users VALUES (?, 1, 1)", (ADMIN_ID,))
+    await bot.set_my_commands([BotCommand(command="start", description="Bozor tahlilini boshlash")])
+    app = web.Application()
+    app.router.add_get("/", lambda req: web.Response(text="OK"))
+    runner = web.AppRunner(app)
+    await runner.setup()
+    await web.TCPSite(runner, "0.0.0.0", PORT).start()
+    await bot.delete_webhook(drop_pending_updates=True)
+    await asyncio.gather(scanner(), dp.start_polling(bot))
+
+asyncio.run(main())
