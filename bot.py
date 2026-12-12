@@ -131,8 +131,7 @@ class QuantEngine:
             m15_lows, m15_highs = get_swings(df_m15, 3)
             m15_b = sum(m15_lows) / 2.98
             m15_s = sum(m15_highs) / 3.0
-
-            # 11-DARS: 11 savdo kuniga (/11) pog'onali Zinapoya
+                        # 11-DARS: 11 savdo kuniga (/11) pog'onali Zinapoya
             q11 = (d10_talab - d10_taklif) / 11.0
             z_up = [round(d10_taklif + q11 * k, 2) for k in range(1, 5)]
             z_dn = round(d10_taklif - q11, 2)
@@ -216,4 +215,37 @@ async def scanner():
                         sig = f"🚨 **SELL SIGNAL:** `${real}`\nKirish: `{r['s_ent']}` (Strax: `{r['d9_s']}`)\nSL: `{r['s_sl']}` | TP1: `{r['s_tp1']}` | BE: `{r['s_be']}`"
 
                     if sig and sig != last_sig:
-            
+                        for u in users:
+                            try:
+                                await bot.send_message(u, sig, parse_mode="Markdown")
+                            except Exception:
+                                pass
+                        last_sig = sig
+        except Exception as e:
+            logging.error(f"Scanner xatosi: {e}")
+        await asyncio.sleep(60)
+
+
+async def health_check(request):
+    return web.Response(text="Bot ishlamoqda!")
+
+
+async def main():
+    init_db()
+    asyncio.create_task(scanner())
+
+    app = web.Application()
+    app.router.add_get("/", health_check)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, "0.0.0.0", PORT)
+    await site.start()
+
+    logging.info(f"Server {PORT}-portda ishga tushdi...")
+    await bot.delete_webhook(drop_pending_updates=True)
+    await dp.start_polling(bot)
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
+    
