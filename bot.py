@@ -1,7 +1,4 @@
-import os
-import asyncio
-import logging
-import sqlite3
+import os, asyncio, logging, sqlite3
 from datetime import datetime, timezone, timedelta
 import yfinance as yf
 from aiohttp import web
@@ -15,126 +12,111 @@ PORT = int(os.getenv("PORT", 8080))
 UZ_TZ = timezone(timedelta(hours=5))
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
-bot = Bot(token=BOT_TOKEN)
-dp = Dispatcher()
+bot, dp = Bot(token=BOT_TOKEN), Dispatcher()
 
 def init_db():
-    with sqlite3.connect("quant_11.db") as conn:
-        conn.execute("CREATE TABLE IF NOT EXISTS users (user_id INTEGER PRIMARY KEY, approved INTEGER DEFAULT 0, is_admin INTEGER DEFAULT 0)")
+    with sqlite3.connect("quant_11.db") as c:
+        c.execute("CREATE TABLE IF NOT EXISTS users (user_id INTEGER PRIMARY KEY, approved INTEGER DEFAULT 0, is_admin INTEGER DEFAULT 0)")
 
 def check_user(uid: int):
-    with sqlite3.connect("quant_11.db") as conn:
-        row = conn.execute("SELECT approved, is_admin FROM users WHERE user_id=?", (uid,)).fetchone()
+    with sqlite3.connect("quant_11.db") as c:
+        row = c.execute("SELECT approved, is_admin FROM users WHERE user_id=?", (uid,)).fetchone()
         if row: return row[0], row[1]
-        has_admin = conn.execute("SELECT 1 FROM users WHERE is_admin=1").fetchone()
-        if (ADMIN_ID != 0 and uid == ADMIN_ID) or (ADMIN_ID == 0 and not has_admin):
-            conn.execute("INSERT INTO users (user_id, approved, is_admin) VALUES (?, 1, 1)", (uid,))
+        has_adm = c.execute("SELECT 1 FROM users WHERE is_admin=1").fetchone()
+        if (ADMIN_ID != 0 and uid == ADMIN_ID) or (ADMIN_ID == 0 and not has_adm):
+            c.execute("INSERT INTO users VALUES (?, 1, 1)", (uid,))
             return 1, 1
-        conn.execute("INSERT INTO users (user_id, approved, is_admin) VALUES (?, 0, 0)", (uid,))
+        c.execute("INSERT INTO users VALUES (?, 0, 0)", (uid,))
         return 0, 0
 
-def set_approved(uid: int, status: int):
-    with sqlite3.connect("quant_11.db") as conn:
-        conn.execute("UPDATE users SET approved=? WHERE user_id=?", (status, uid))
+def set_approved(uid: int, st: int):
+    with sqlite3.connect("quant_11.db") as c:
+        c.execute("UPDATE users SET approved=? WHERE user_id=?", (st, uid))
 
 def get_approved_users():
-    with sqlite3.connect("quant_11.db") as conn:
-        return [r[0] for r in conn.execute("SELECT user_id FROM users WHERE approved=1").fetchall()]
+    with sqlite3.connect("quant_11.db") as c:
+        return [r[0] for r in c.execute("SELECT user_id FROM users WHERE approved=1").fetchall()]
 
 def get_admin_id():
     if ADMIN_ID != 0: return ADMIN_ID
-    with sqlite3.connect("quant_11.db") as conn:
-        row = conn.execute("SELECT user_id FROM users WHERE is_admin=1").fetchone()
-        return row[0] if row else None
+    with sqlite3.connect("quant_11.db") as c:
+        r = c.execute("SELECT user_id FROM users WHERE is_admin=1").fetchone()
+        return r[0] if r else None
 
 def get_swings(df, n=3):
-    highs, lows = df['High'].values, df['Low'].values
-    s_lows, s_highs = [], []
-    for i in range(len(df) - 2, 1, -1):
-        if lows[i] < lows[i - 1] and lows[i] <= lows[i + 1]:
-            s_lows.append(float(lows[i]))
-            if len(s_lows) == n: break
-    for i in range(len(df) - 2, 1, -1):
-        if highs[i] > highs[i - 1] and highs[i] >= highs[i + 1]:
-            s_highs.append(float(highs[i]))
-            if len(s_highs) == n: break
-    if len(s_lows) < n: s_lows = [float(x) for x in df['Low'].tail(n).values]
-    if len(s_highs) < n: s_highs = [float(x) for x in df['High'].tail(n).values]
-    return s_lows, s_highs
+    hi, lo = df['High'].values, df['Low'].values
+    sl, sh = [], []
+    for i in range(len(df)-2, 1, -1):
+        if lo[i] < lo[i-1] and lo[i] <= lo[i+1]:
+            sl.append(float(lo[i]))
+            if len(sl) == n: break
+    for i in range(len(df)-2, 1, -1):
+        if hi[i] > hi[i-1] and hi[i] >= hi[i+1]:
+            sh.append(float(hi[i]))
+            if len(sh) == n: break
+    if len(sl) < n: sl = [float(x) for x in df['Low'].tail(n).values]
+    if len(sh) < n: sh = [float(x) for x in df['High'].tail(n).values]
+    return sl, sh
 
 class QuantEngine:
     @staticmethod
-    def get_spot(gc_real: float) -> float:
+    def get_spot(gc: float) -> float:
         try:
             st = yf.Ticker("XAUUSD=X")
             for iv in ("1h", "1d"):
                 ds = st.history(period="5d", interval=iv)
                 if not ds.empty: return float(ds['Close'].iloc[-1])
-        except Exception as e:
-            logging.warning(f"Spot zaxira: {e}")
-        return gc_real - 22.4
+        except Exception as e: logging.warning(f"Spot zaxira: {e}")
+        return gc - 22.4
 
     @staticmethod
     def analyze():
         try:
             t = yf.Ticker("GC=F")
-            m5 = t.history(period="5d", interval="5m")
-            m15 = t.history(period="10d", interval="15m")
-            m30 = t.history(period="1mo", interval="30m")
-            h1 = t.history(period="2mo", interval="1h")
+            m5, m15 = t.history(period="5d", interval="5m"), t.history(period="10d", interval="15m")
+            m30, h1 = t.history(period="1mo", interval="30m"), t.history(period="2mo", interval="1h")
             if m5.empty or m15.empty or m30.empty or h1.empty: return None
-
             gc = float(m5['Close'].iloc[-1])
             xau = QuantEngine.get_spot(gc)
             diff = gc - xau
-
-            l3 = m5.iloc[-3:]
-            c, o = l3['Close'].values, l3['Open'].values
+            c, o = m5.iloc[-3:]['Close'].values, m5.iloc[-3:]['Open'].values
             troyka = "BUY" if (c[0]>o[0] and c[1]>o[1] and c[2]>o[2]) else ("SELL" if (c[0]<o[0] and c[1]<o[1] and c[2]<o[2]) else "KUTISH")
-
             s14 = h1.iloc[-336:] if len(h1) >= 336 else h1
             hi14, lo14 = s14['High'].sort_values(ascending=False), s14['Low'].sort_values(ascending=True)
-            h_1, l_1 = float(hi14.iloc[0]), float(lo14.iloc[0])
-            h_2 = float(hi14.iloc[1]) if len(hi14) > 1 else h_1
-            l_2 = float(lo14.iloc[1]) if len(lo14) > 1 else l_1
-            trend = "BUY" if gc >= (h_1 + l_1 + h_2 + l_2) / 4.0 else "SELL"
-
+            h1_, l1_ = float(hi14.iloc[0]), float(lo14.iloc[0])
+            h2_ = float(hi14.iloc[1]) if len(hi14) > 1 else h1_
+            l2_ = float(lo14.iloc[1]) if len(lo14) > 1 else l1_
+            trend = "BUY" if gc >= (h1_+l1_+h2_+l2_)/4.0 else "SELL"
             m30_l, m30_h = get_swings(m30, 3)
-            b_ent, s_ent = sum(m30_l) / 2.98, sum(m30_h) / 3.0
-
+            b_ent, s_ent = sum(m30_l)/2.98, sum(m30_h)/3.0
             dm5 = m5.iloc[-288:] if len(m5) >= 288 else m5
-            dval = abs(((float(dm5['Open'].iloc[0]) + float(dm5['High'].max())) / 4.0) - gc)
-            q4h = (((float(dm5['Low'].min()) + dval) / 24.0) * 2.0) / 48.0
-            d9_s, d9_b = (gc + q4h) + 3.0, (gc - q4h) - 2.0
-
+            dval = abs(((float(dm5['Open'].iloc[0])+float(dm5['High'].max()))/4.0)-gc)
+            q4h = (((float(dm5['Low'].min())+dval)/24.0)*2.0)/48.0
+            d9_s, d9_b = (gc+q4h)+3.0, (gc-q4h)-2.0
             s6 = h1.iloc[-144:] if len(h1) >= 144 else h1
-            f6 = float(s6['High'].max()) - float(s6['Low'].min())
-            d10_t, d10_tk = gc + f6, gc - f6
+            f6 = float(s6['High'].max())-float(s6['Low'].min())
+            d10_t, d10_tk = gc+f6, gc-f6
             m15_l, m15_h = get_swings(m15, 3)
-            m15_b, m15_s = sum(m15_l) / 2.98, sum(m15_h) / 3.0
-
-            q11 = (d10_t - d10_tk) / 11.0
-            zg = [round(d10_tk + q11 * k, 2) for k in range(1, 5)]
-            zx = [round((d10_tk + q11 * k) - diff, 2) for k in range(1, 5)]
-
+            m15_b, m15_s = sum(m15_l)/2.98, sum(m15_h)/3.0
+            q11 = (d10_t-d10_tk)/11.0
+            zg = [round(d10_tk+q11*k, 2) for k in range(1, 5)]
+            zx = [round((d10_tk+q11*k)-diff, 2) for k in range(1, 5)]
             return {
                 "gc": round(gc, 2), "xau": round(xau, 2), "diff": round(diff, 2), "trend": trend, "troyka": troyka,
-                "xb": round(b_ent - diff, 2), "xbsl": round(b_ent - diff - 5, 2), "xbt1": round(b_ent - diff + 10, 2), "xbt2": round(b_ent - diff + 20, 2), "xbbe": round(b_ent - diff + 5, 2),
-                "xs": round(s_ent - diff, 2), "xssl": round(s_ent - diff + 6, 2), "xst1": round(s_ent - diff - 10, 2), "xst2": round(s_ent - diff - 20, 2), "xsbe": round(s_ent - diff - 6, 2),
-                "xd9b": round(d9_b - diff, 2), "xd9s": round(d9_s - diff, 2), "xm15b": round(m15_b - diff, 2), "xm15s": round(m15_s - diff, 2),
-                "xz": zx, "xzdn": round(d10_tk - q11 - diff, 2),
-                "gb": round(b_ent, 2), "gbsl": round(b_ent - 5, 2), "gbt1": round(b_ent + 10, 2), "gbt2": round(b_ent + 20, 2), "gbbe": round(b_ent + 5, 2),
-                "gs": round(s_ent, 2), "gssl": round(s_ent + 6, 2), "gst1": round(s_ent - 10, 2), "gst2": round(s_ent - 20, 2), "gsbe": round(s_ent - 6, 2),
-                "gd9b": round(d9_b, 2), "gd9s": round(d9_s, 2), "gm15b": round(m15_b, 2), "gm15s": round(m15_s, 2),
-                "gz": zg, "gzdn": round(d10_tk - q11, 2), "q11": round(q11, 2)
+                "xb": round(b_ent-diff, 2), "xbsl": round(b_ent-diff-5, 2), "xbt1": round(b_ent-diff+10, 2), "xbt2": round(b_ent-diff+20, 2), "xbbe": round(b_ent-diff+5, 2),
+                "xs": round(s_ent-diff, 2), "xssl": round(s_ent-diff+6, 2), "xst1": round(s_ent-diff-10, 2), "xst2": round(s_ent-diff-20, 2), "xsbe": round(s_ent-diff-6, 2),
+                "xd9b": round(d9_b-diff, 2), "xd9s": round(d9_s-diff, 2), "xm15b": round(m15_b-diff, 2), "xm15s": round(m15_s-diff, 2),
+                "xz": zx, "xzdn": round(d10_tk-q11-diff, 2), "q11": round(q11, 2),
+                "gb": round(b_ent, 2), "gbsl": round(b_ent-5, 2), "gbt1": round(b_ent+10, 2), "gbt2": round(b_ent+20, 2), "gbbe": round(b_ent+5, 2),
+                "gs": round(s_ent, 2), "gssl": round(s_ent+6, 2), "gst1": round(s_ent-10, 2), "gst2": round(s_ent-20, 2), "gsbe": round(s_ent-6, 2),
+                "gd9b": round(d9_b, 2), "gd9s": round(d9_s, 2), "gm15b": round(m15_b, 2), "gm15s": round(m15_s, 2), "gz": zg, "gzdn": round(d10_tk-q11, 2)
             }
         except Exception as e:
             logging.error(f"Tahlil xatosi: {e}")
             return None
 
 def make_msg(r: dict, title: str):
-    xz = " -> ".join([f"`{x}`" for x in r["xz"]])
-    gz = " -> ".join([f"`{x}`" for x in r["gz"]])
+    xz, gz = " -> ".join([f"`{x}`" for x in r["xz"]]), " -> ".join([f"`{x}`" for x in r["gz"]])
     return (
         f"{title}\n🟡 **SPOT (XAU/USD):** `${r['xau']}`\n🟠 **FUTURES (GC=F):** `${r['gc']}` *(Farq: ${r['diff']})*\n"
         f"📊 **Trend:** `{r['trend']}` | **15m Troyka:** `{r['troyka']}`\n━━━━━━━━━━━━━━━━━━━━\n"
@@ -188,4 +170,11 @@ async def scanner():
                 if r:
                     now = datetime.now(UZ_TZ)
                     day = now.strftime("%Y-%m-%d")
+                    if now.hour == 8 and last_day != day:
+                        msg = make_msg(r, f"☀️ **KUNLIK AVTO-TAHLIL ({day})**")
+                        for u in users:
+                            try: await bot.send_message(u, msg, parse_mode="Markdown")
+                            except Exception: pass
+                        last_day = day
+                    gc, xau, sid, sm, fm = r["gc"], r["xau"], None, None, None
                     
