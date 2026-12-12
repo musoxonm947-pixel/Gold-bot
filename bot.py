@@ -1,4 +1,7 @@
-import os, asyncio, logging, sqlite3
+import os
+import asyncio
+import logging
+import sqlite3
 from datetime import datetime, timezone, timedelta
 import yfinance as yf
 from aiohttp import web
@@ -12,7 +15,8 @@ PORT = int(os.getenv("PORT", 10000))
 UZ_TZ = timezone(timedelta(hours=5))
 
 logging.basicConfig(level=logging.INFO)
-bot, dp = Bot(token=BOT_TOKEN), Dispatcher()
+bot = Bot(token=BOT_TOKEN)
+dp = Dispatcher()
 
 def db_exec(q, p=(), fetch=False):
     with sqlite3.connect("quant_11.db") as c:
@@ -20,7 +24,6 @@ def db_exec(q, p=(), fetch=False):
         return cur.fetchall() if fetch else None
 
 def check_user(uid):
-    # Agar ADMIN_ID aniq kiritilgan bo'lsa, uni doim admin qilamiz
     if ADMIN_ID != 0 and uid == ADMIN_ID:
         db_exec("INSERT OR REPLACE INTO users VALUES (?, 1, 1)", (uid,))
         return 1
@@ -29,7 +32,6 @@ def check_user(uid):
     if r:
         return r[0][0]
 
-    # Agar ADMIN_ID=0 bo'lsa va bazada hali admin bo'lmasa, birinchi kirgan odam admin bo'ladi
     has_adm = db_exec("SELECT 1 FROM users WHERE is_admin=1", (), True)
     is_adm = 1 if (ADMIN_ID == 0 and not has_adm) else 0
     db_exec("INSERT INTO users VALUES (?, ?, ?)", (uid, is_adm, is_adm))
@@ -48,7 +50,8 @@ def analyze():
         m15 = t.history(period="10d", interval="15m")
         m30 = t.history(period="1mo", interval="30m")
         h1 = t.history(period="2mo", interval="1h")
-        if m5.empty or m15.empty or m30.empty or h1.empty: return None
+        if m5.empty or m15.empty or m30.empty or h1.empty:
+            return None
         gc = float(m5["Close"].iloc[-1])
         try:
             ds = yf.Ticker("XAUUSD=X").history(period="5d", interval="1h")
@@ -87,7 +90,8 @@ def analyze():
         return None
 
 def make_msg(r, title):
-    xz, gz = " -> ".join([f"`{x}`" for x in r["xz"]]), " -> ".join([f"`{x}`" for x in r["gz"]])
+    xz = " -> ".join([f"`{x}`" for x in r["xz"]])
+    gz = " -> ".join([f"`{x}`" for x in r["gz"]])
     return (
         f"{title}\n"
         f"🟡 **SPOT (XAU/USD):** `${r['xau']}` | 🟠 **FUTURES (GC=F):** `${r['gc']}` *(Farq: ${r['d']})*\n"
@@ -103,7 +107,6 @@ def make_msg(r, title):
         f"🪜 **Zinapoya (`/11`={r['q11']}):** Spot {xz} (`{r['xzdn']}`) | Fut {gz} (`{r['gzdn']}`)"
     )
 
-# Tahlilni hisoblab foydalanuvchiga yuboruvchi alohida funksiya
 async def send_analysis_to_user(chat_id: int):
     wait_msg = await bot.send_message(chat_id, "⏳ SPOT va FUTURES tahlil qilinmoqda...")
     r = await asyncio.to_thread(analyze)
@@ -114,20 +117,16 @@ async def send_analysis_to_user(chat_id: int):
     if r:
         await bot.send_message(chat_id, make_msg(r, "✅ **1–11 DARSLAR: SPOT & FUTURES**"), parse_mode="Markdown")
     else:
-        await bot.send_message(chat_id, "⚠️ Hozircha bozor ma'lumotlarini yuklab bo'lmadi (bozor yopiq yoki ulanishda xatolik).")
+        await bot.send_message(chat_id, "⚠️ Hozircha bozor ma'lumotlarini yuklab bo'lmadi.")
 
 @dp.message(CommandStart())
 async def cmd_start(m: types.Message):
     uid = m.from_user.id
     await m.answer("👋 **Assalomu aleykum, MUSOXON MAXMUDOV botiga xush kelibsiz!**", parse_mode="Markdown")
-    
     if not check_user(uid):
         await m.answer("🔒 **Bu yopiq bot.** Kirish uchun admin (**MUSOXON MAXMUDOV**) ruxsati kutilmoqda...", parse_mode="Markdown")
-        
-        # Adminni aniqlaymiz
         adm_rows = db_exec("SELECT user_id FROM users WHERE is_admin=1", (), True)
         adm = ADMIN_ID if ADMIN_ID != 0 else (adm_rows[0][0] if adm_rows else None)
-        
         if adm:
             username = f"@{m.from_user.username}" if m.from_user.username else "Username yo'q"
             kb = InlineKeyboardMarkup(inline_keyboard=[[
@@ -144,30 +143,24 @@ async def cmd_start(m: types.Message):
             except Exception as e:
                 logging.error(f"Adminga xabar ketmadi: {e}")
         return
-
-    # Ruxsati bor bo'lsa darhol tahlilni yuboramiz
     await send_analysis_to_user(uid)
 
 @dp.callback_query(F.data.startswith(("ok_", "no_")))
 async def handle_cb(cb: types.CallbackQuery):
-    # Adminligini tekshiramiz
     is_adm_db = db_exec("SELECT is_admin FROM users WHERE user_id=?", (cb.from_user.id,), True)
     is_admin = (ADMIN_ID != 0 and cb.from_user.id == ADMIN_ID) or (is_adm_db and is_adm_db[0][0] == 1)
-    
     if not is_admin:
         return await cb.answer("Ruxsat yo'q!", show_alert=True)
 
     act, tid_str = cb.data.split("_")
     tid = int(tid_str)
-    
-    db_exec("UPDATE users SET approved=? WHERE user_id=?", (1 if act=="ok" else 0, tid))
-    await cb.message.edit_text(f"{cb.message.text}\n\n{'✅ RUXSAT BERILDI!' if act=='ok' else '❌ RAD ETILDI!'}")
+    db_exec("UPDATE users SET approved=? WHERE user_id=?", (1 if act == "ok" else 0, tid))
+    await cb.message.edit_text(f"{cb.message.text}\n\n{'✅ RUXSAT BERILDI!' if act == 'ok' else '❌ RAD ETILDI!'}")
     await cb.answer()
 
     if act == "ok":
         try:
             await bot.send_message(tid, "🎉 **Admin sizga ruxsat berdi!** Ma'lumotlar yuborilmoqda...", parse_mode="Markdown")
-            # Ruxsat berilishi bilan AVTOMATIK tahlil yuboramiz!
             await send_analysis_to_user(tid)
         except Exception as e:
             logging.error(f"Foydalanuvchiga tahlil yuborishda xato: {e}")
@@ -188,10 +181,15 @@ async def scanner():
                 if now.hour == 8 and last_day != day:
                     msg = make_msg(r, f"☀️ **KUNLIK AVTO-TAHLIL ({day})**")
                     for u in users:
-                        try: await bot.send_message(u, msg, parse_mode="Markdown")
-                        except Exception: pass
+                        try:
+                            await bot.send_message(u, msg, parse_mode="Markdown")
+                        except Exception:
+                            pass
                     last_day = day
+
                 gc, xau, sid, sm, fm = r["gc"], r["xau"], None, None, None
-                if abs(gc-r["gb"])<=1.5 or abs(gc-r["gd9b"])<=1.5 or (r["tr"]=="BUY" and r["td"]=="BUY"):
+                if abs(gc - r["gb"]) <= 1.5 or abs(gc - r["gd9b"]) <= 1.5 or (r["tr"] == "BUY" and r["td"] == "BUY"):
                     sid = f"BUY_{r['xb']}"
-    
+                    sm = f"🟡 **BU SPOT SIGNAL (XAU/USD) — 🟢 BUY**\n💰 Spot: `${xau}` | Kirish: `{r['xb']}` *(Strax: `{r['xd9b']}`)*\n🛑 SL: `{r['xbs']}` | 🛡 BE: `{r['xbbe']}` | ✅ TP1: `{r['xbt1']}` | 🚀 TP2: `{r['xbt2']}`"
+                    fm = f"🟠 **BU FUTURES SIGNAL (GC=F) — 🟢 BUY**\n💰 Futures: `${gc}` | Kirish: `{r['gb']}` *(Strax: `{r['gd9b']}`)*\n🛑 SL: `{r['gbs']}` | 🛡 BE: `{r['gbbe']}` | ✅ TP1: `{r['gbt1']}` | 🚀 TP2: `{r['gbt2']}`"
+                    
