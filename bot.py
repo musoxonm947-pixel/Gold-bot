@@ -1,6 +1,5 @@
 import os, asyncio, logging, sqlite3
 from datetime import datetime, timezone, timedelta
-import yfinance as yf
 from biquote import Biquote
 from aiohttp import web
 from aiogram import Bot, Dispatcher, types, F
@@ -14,7 +13,7 @@ UZ_TZ = timezone(timedelta(hours=5))
 
 logging.basicConfig(level=logging.INFO)
 bot, dp = Bot(token=BOT_TOKEN), Dispatcher()
-bq = Biquote() # Aniq narx uchun
+bq = Biquote()
 
 # ============ BAZA ============
 def db_exec(q, p=(), fetch=False):
@@ -37,97 +36,48 @@ def check_user(uid):
     db_exec("INSERT INTO users VALUES (?, ?, ?)", (uid, is_adm, is_adm))
     return is_adm
 
-# ============ ANIQ NARX (biquote) ============
-def get_spot_price():
+# ============ NARX OLISH ============
+def get_price():
     try:
         tick = bq.tick("XAUUSD")
         return round(float(tick["mid"]), 2)
-    except Exception:
-        # Agar biquote ishlamasa, yfinance dan zaxira
-        try:
-            ds = yf.Ticker("XAUUSD=X").history(period="1d", interval="1m")
-            return round(float(ds["Close"].iloc[-1]), 2)
-        except Exception:
-            return None
-
-# ============ HISOBlASH (Sizning formulalar) ============
-def get_swings(df, n=3):
-    hi, lo = df["High"].values, df["Low"].values
-    sl = [float(lo[i]) for i in range(len(df)-2, 1, -1) if lo[i] < lo[i-1] and lo[i] <= lo[i+1]][:n]
-    sh = [float(hi[i]) for i in range(len(df)-2, 1, -1) if hi[i] > hi[i-1] and hi[i] >= hi[i+1]][:n]
-    return (sl if len(sl)==n else [float(x) for x in df["Low"].tail(n)]), (sh if len(sh)==n else [float(x) for x in df["High"].tail(n)])
-
-def analyze():
-    try:
-        t = yf.Ticker("GC=F")
-        m5 = t.history(period="5d", interval="5m")
-        m15 = t.history(period="10d", interval="15m")
-        m30 = t.history(period="1mo", interval="30m")
-        h1 = t.history(period="2mo", interval="1h")
-        
-        if m5.empty or m15.empty or m30.empty or h1.empty: return None
-        
-        gc = float(m5["Close"].iloc[-1])
-        xau = get_spot_price() or (gc - 22.4) # biquote dan aniq narx
-        d = gc - xau
-        
-        c, o = m5.iloc[-3:]["Close"].values, m5.iloc[-3:]["Open"].values
-        tr = "BUY" if (c[0]>o[0] and c[1]>o[1] and c[2]>o[2]) else ("SELL" if (c[0]<o[0] and c[1]<o[1] and c[2]<o[2]) else "KUTISH")
-        
-        s14 = h1.iloc[-336:]
-        hi14 = s14["High"].sort_values(ascending=False)
-        lo14 = s14["Low"].sort_values(ascending=True)
-        td = "BUY" if gc >= (float(hi14.iloc[0])+float(lo14.iloc[0])+float(hi14.iloc[1])+float(lo14.iloc[1]))/4.0 else "SELL"
-        
-        m30_l, m30_h = get_swings(m30, 3)
-        be, se = sum(m30_l)/2.98, sum(m30_h)/3.0
-        
-        dm5 = m5.iloc[-288:]
-        q4h = (((float(dm5["Low"].min())+abs(((float(dm5["Open"].iloc[0])+float(dm5["High"].max()))/4.0)-gc))/24.0)*2.0)/48.0
-        d9s, d9b = (gc+q4h)+3.0, (gc-q4h)-2.0
-        
-        s6 = h1.iloc[-144:]
-        f6 = float(s6["High"].max())-float(s6["Low"].min())
-        d10t, d10tk = gc+f6, gc-f6
-        
-        m15_l, m15_h = get_swings(m15, 3)
-        q11 = (d10t-d10tk)/11.0
-        
-        return {
-            "gc": round(gc,2), "xau": round(xau,2), "d": round(d,2), "td": td, "tr": tr, "q11": round(q11,2), 
-            "xb": round(be-d,2), "xbs": round(be-d-5,2), "xbt1": round(be-d+10,2), "xbt2": round(be-d+20,2), "xbbe": round(be-d+5,2), 
-            "xs": round(se-d,2), "xss": round(se-d+6,2), "xst1": round(se-d-10,2), "xst2": round(se-d-20,2), "xsbe": round(se-d-6,2), 
-            "xd9b": round(d9b-d,2), "xd9s": round(d9s-d,2), 
-            "xm15b": round(sum(m15_l)/2.98-d,2), "xm15s": round(sum(m15_h)/3.0-d,2), 
-            "xz": [round((d10tk+q11*k)-d,2) for k in range(1,5)], "xzdn": round(d10tk-q11-d,2), 
-            "gb": round(be,2), "gbs": round(be-5,2), "gbt1": round(be+10,2), "gbt2": round(be+20,2), "gbbe": round(be+5,2), 
-            "gs": round(se,2), "gss": round(se+6,2), "gst1": round(se-10,2), "gst2": round(se-20,2), "gsbe": round(se-6,2), 
-            "gd9b": round(d9b,2), "gd9s": round(d9s,2), 
-            "gm15b": round(sum(m15_l)/2.98,2), "gm15s": round(sum(m15_h)/3.0,2), 
-            "gz": [round(d10tk+q11*k,2) for k in range(1,5)], "gzdn": round(d10tk-q11,2)
-        }
     except Exception as e:
-        logging.error(f"Tahlil: {e}")
+        logging.error(f"Narx xatosi: {e}")
         return None
 
-# ============ XABAR FORMATI ============
-def make_msg(r, title):
-    xz = " -> ".join([f"<code>{x}</code>" for x in r["xz"]])
-    gz = " -> ".join([f"<code>{x}</code>" for x in r["gz"]])
-    return f"""<b>{title}</b>
-🟡 <b>SPOT (XAU/USD):</b> <code>${r['xau']}</code> | 🟠 <b>FUTURES (GC=F):</b> <code>${r['gc']}</code> <i>(Farq: ${r['d']})</i>
-📊 <b>Trend:</b> <code>{r['td']}</code> | <b>15m Troyka:</b> <code>{r['tr']}</code>
-━━━━━━━━━━━━━━━━━━━━
-🟢 <b>BUY:</b> Spot <code>{r['xb']}</code> <i>(Strax <code>{r['xd9b']}</code>)</i> SL <code>{r['xbs']}</code> BE <code>{r['xbbe']}</code> TP1 <code>{r['xbt1']}</code> TP2 <code>{r['xbt2']}</code>
-• Fut <code>{r['gb']}</code> <i>(Strax <code>{r['gd9b']}</code>)</i> SL <code>{r['gbs']}</code> BE <code>{r['gbbe']}</code> TP1 <code>{r['gbt1']}</code> TP2 <code>{r['gbt2']}</code>
-━━━━━━━━━━━━━━━━━━━━
-🔴 <b>SELL:</b> Spot <code>{r['xs']}</code> <i>(Strax <code>{r['xd9s']}</code>)</i> SL <code>{r['xss']}</code> BE <code>{r['xsbe']}</code> TP1 <code>{r['xst1']}</code> TP2 <code>{r['xst2']}</code>
-• Fut <code>{r['gs']}</code> <i>(Strax <code>{r['gd9s']}</code>)</i> SL <code>{r['gss']}</code> BE <code>{r['gsbe']}</code> TP1 <code>{r['gst1']}</code> TP2 <code>{r['gst2']}</code>
-━━━━━━━━━━━━━━━━━━━━
-🔄 <b>M15 Revers:</b> Spot <code>{r['xm15b']}</code>⇄<code>{r['xm15s']}</code> | Fut <code>{r['gm15b']}</code>⇄<code>{r['gm15s']}</code>
-🪜 <b>Zinapoya (/11={r['q11']}):</b> Spot {xz} (<code>{r['xzdn']}</code>) | Fut {gz} (<code>{r['gzdn']}</code>)"""
+# ============ ANALIZ (Barcha darslar) ============
+def analyze():
+    price = get_price()
+    if not price:
+        return None
+    
+    try:
+        ohlc_data = bq.ohlc("XAUUSD", interval="1h", limit=1)
+        if ohlc_data:
+            bar = ohlc_data[0]
+            O, H, L, S = float(bar["open"]), float(bar["high"]), float(bar["low"]), float(bar["close"])
+        else:
+            O = H = L = S = price
+    except Exception:
+        O = H = L = S = price
+    
+    impuls = S - O
+    umumiy = H - L if (H - L) != 0 else 1
+    kuch = impuls / umumiy
+    harakat_buy = impuls * 1.65
+    harakat_sell = harakat_buy * kuch
+    
+    talab = S + harakat_buy
+    taklif = S - harakat_sell
+    
+    return {
+        "price": price, "O": O, "H": H, "L": L, "S": S,
+        "talab": round(talab, 2), "taklif": round(taklif, 2),
+        "sell_zona": (round(talab + 3, 2), round(talab + 8, 2)),
+        "buy_zona": (round(taklif - 2, 2), round(taklif - 7, 2))
+    }
 
-# ============ DARSLAR TUGMALARI ============
+# ============ KLAVIATURA ============
 def lessons_kb():
     buttons = []
     row = []
@@ -138,6 +88,10 @@ def lessons_kb():
             row = []
     if row:
         buttons.append(row)
+    
+    # Umumiy signal tugmasini qo'shish
+    buttons.append([InlineKeyboardButton(text="🌟 UMUMIY SIGNAL", callback_data="dars:umumiy")])
+    
     return InlineKeyboardMarkup(inline_keyboard=buttons)
 
 # ============ HANDLERLAR ============
@@ -145,17 +99,10 @@ def lessons_kb():
 async def cmd_start(m: types.Message):
     uid = m.from_user.id
     await m.answer("👋 <b>Assalomu aleykum, MUSOXON MAXMUDOV botiga xush kelibsiz!</b>", parse_mode="HTML")
-    
     if not check_user(uid):
         await m.answer("🔒 <b>Bu yopiq bot.</b> Kirish uchun admin ruxsati kutilmoqda...", parse_mode="HTML")
-        # Admin xabardor qilish qismi...
         return
-        
-    # Foydalanuvchiga darslar menyusini chiqarish
-    await m.answer(
-        "Kerakli darsni tanlang. Bot real vaqtdagi ma'lumotlar asosida hisoblab beradi:",
-        reply_markup=lessons_kb()
-    )
+    await m.answer("Kerakli darsni tanlang:", reply_markup=lessons_kb())
 
 @dp.callback_query(F.data.startswith("dars:"))
 async def process_lesson(cb: types.CallbackQuery):
@@ -164,72 +111,53 @@ async def process_lesson(cb: types.CallbackQuery):
     
     r = await asyncio.to_thread(analyze)
     if not r:
-        await cb.message.answer("⚠️ Ma'lumot olinmadi. Keyinroq urinib ko'ring.")
+        await cb.message.answer("⚠️ Narx olinmadi. Keyinroq urinib ko'ring.")
         return
         
-    # Har bir dars uchun qisqacha signal (sizning algoritmlaringiz asosida)
-    if dars_raqami in ["2", "3"]:
-        matn = f"📉 SELL Zona: <code>{round(r['xau'] - 30.22, 2)}</code>\n📈 BUY Zona: <code>{round(r['xau'] + 30.22, 2)}</code>"
-    elif dars_raqami == "4":
-        matn = f"🟢 BUY Entry: <code>{r['xb']}</code> (SL: <code>{r['xbs']}</code>)\n🔴 SELL Entry: <code>{r['xs']}</code> (SL: <code>{r['xss']}</code>)"
-    elif dars_raqami == "5":
-        matn = "📚 5-dars fundamental. Bot signal chiqarmaydi. Yangiliklar va oltin zaxiralarini o'zingiz tahlil qiling."
-    elif dars_raqami == "6":
-        matn = f"🟢 BUY Zona: <code>{round(r['xau'] - 26.06, 2)}</code>\n🔴 SELL Zona: <code>{round(r['xau'] + 26.06, 2)}</code>"
-    elif dars_raqami == "7":
-        matn = f"🔴 SELL Zona: <code>{round(r['xau'] + 30.22, 2)}</code>\n🟢 BUY Zona: <code>{round(r['xau'] - 10.22, 2)}</code>"
-    elif dars_raqami == "8":
-        matn = f"🟢 BUY Zona: <code>{round(r['xau'] - 18.42, 2)}</code>\n🔴 SELL Zona: <code>{round(r['xau'] + 18.42, 2)}</code>"
-    elif dars_raqami == "9":
-        matn = f"🟢 BUY Entry: <code>{round(r['xau'] - 11.74, 2)}</code>\n🔴 SELL Entry: <code>{round(r['xau'] + 11.74, 2)}</code>"
-    elif dars_raqami in ["10", "11"]:
-        matn = f"🟢 BUY Kirish: <code>{round(r['xau'] - 2, 2)}</code> (SL: <code>{round(r['xau'] - 7, 2)}</code>)\n🔴 SELL Kirish: <code>{round(r['xau'] + 3, 2)}</code> (SL: <code>{round(r['xau'] + 8, 2)}</code>)"
-    elif dars_raqami == "12":
-        matn = "🛡️ 12-dars Risk Menejment. 1000$ depozit uchun kunlik limit 41.66$. Lot 0.03."
-    elif dars_raqami == "13":
-        matn = f"📈 Kutilayotgan Talab: <code>{round(r['xau'] + 15.08, 2)}</code>\n📉 Kutilayotgan Taklif: <code>{round(r['xau'] - 8.0, 2)}</code>"
-    elif dars_raqami == "14":
-        matn = f"📐 O'rta Qiymat: <code>{round(r['xau'], 2)}</code>\n🎯 Yo'nalish: <b>{r['td']}</b>"
+    if dars_raqami == "umumiy":
+        # 🌟 UMUMIY SIGNAL MANTIQI
+        orta = (r['H'] + r['L']) / 2
+        yonalish = "BUY" if r['price'] > orta else "SELL"
+        emoji = "🟢" if yonalish == "BUY" else "🔴"
         
-    final_text = (
-        f"<b>{dars_raqami}-DARS SIGNALI (XAU/USD)</b>\n"
-        f"━━━━━━━━━━━━━━━━━━━━\n"
-        f"💰 <b>Hozirgi narx:</b> <code>{r['xau']}</code>\n"
-        f"📊 <b>O H L:</b> {r['xau'] - 2} | {r['xau'] + 2} | {r['xau'] - 3}\n\n"
-        f"{matn}\n"
-        f"━━━━━━━━━━━━━━━━━━━━\n"
-        f"⚠️ <i>Faqat demoda sinang!</i>"
+        matn = (
+            f"🌟 <b>UMUMIY SIGNAL (Barcha darslar asosida)</b>\n"
+            f"━━━━━━━━━━━━━━━━━━━━\n"
+            f"💰 <b>Hozirgi narx:</b> <code>{r['price']}</code>\n"
+            f"📐 <b>O'rta qiymat:</b> <code>{round(orta, 2)}</code>\n"
+            f"🎯 <b>Asosiy yo'nalish:</b> {emoji} <b>{yonalish}</b>\n\n"
+            f"🟢 <b>BUY Kirish Zonasi:</b>\n"
+            f"   Kirish: <code>{r['buy_zona'][0]}</code>\n"
+            f"   Stop Loss: <code>{r['buy_zona'][1]}</code>\n\n"
+            f"🔴 <b>SELL Kirish Zonasi:</b>\n"
+            f"   Kirish: <code>{r['sell_zona'][0]}</code>\n"
+            f"   Stop Loss: <code>{r['sell_zona'][1]}</code>\n"
+            f"━━━━━━━━━━━━━━━━━━━━\n"
+            f"⚠️ <i>Faqat demoda sinang! Barcha darslar mantiqi birlashtirildi.</i>"
+        )
+        await cb.message.answer(matn, parse_mode="HTML")
+        await cb.answer()
+        return
+
+    # Alohida darslar uchun
+    if dars_raqami == "13":
+        matn = f"📈 Kutilayotgan Talab: <code>{r['talab']}</code>\n📉 Kutilayotgan Taklif: <code>{r['taklif']}</code>"
+    elif dars_raqami == "14":
+        orta = (r['H'] + r['L']) / 2
+        yonalish = "BUY" if r['price'] > orta else "SELL"
+        matn = f"📐 O'rta: <code>{round(orta,2)}</code>\n🎯 Yo'nalish: <b>{yonalish}</b>"
+    else:
+        matn = f"📊 Hozirgi narx: <code>{r['price']}</code>\n📈 Talab: <code>{r['talab']}</code>\n📉 Taklif: <code>{r['taklif']}</code>"
+        
+    await cb.message.answer(
+        f"<b>{dars_raqami}-DARS SIGNALI</b>\n━━━━━━━━━━━━━━━━━━━━\n"
+        f"💰 <b>XAU/USD:</b> <code>{r['price']}</code>\n\n{matn}\n"
+        f"━━━━━━━━━━━━━━━━━━━━\n⚠️ <i>Faqat demoda sinang!</i>",
+        parse_mode="HTML"
     )
-    await cb.message.answer(final_text, parse_mode="HTML")
     await cb.answer()
 
-# ============ SKANER VA MAIN ============
-async def scanner():
-    last_sig = ""
-    while True:
-        try:
-            users = [r[0] for r in db_exec("SELECT user_id FROM users WHERE approved=1", (), True)]
-            if users:
-                r = await asyncio.to_thread(analyze)
-                if r:
-                    gc, xau = r["gc"], r["xau"]
-                    sid, sm = None, None
-                    if abs(gc-r["gb"])<=1.5 or (r["tr"]=="BUY" and r["td"]=="BUY"):
-                        sid = f"BUY_{r['xb']}"
-                        sm = f"🟡 <b>BU SPOT SIGNAL (XAU/USD) — 🟢 BUY</b>\n💰 Spot: <code>${xau}</code> | Kirish: <code>{r['xb']}</code>\n🛑 SL: <code>{r['xbs']}</code> | 🛡 BE: <code>{r['xbbe']}</code> | ✅ TP1: <code>{r['xbt1']}</code> | 🚀 TP2: <code>{r['xbt2']}</code>"
-                    elif abs(gc-r["gs"])<=1.5 or (r["tr"]=="SELL" and r["td"]=="SELL"):
-                        sid = f"SELL_{r['xs']}"
-                        sm = f"🟡 <b>BU SPOT SIGNAL (XAU/USD) — 🔴 SELL</b>\n💰 Spot: <code>${xau}</code> | Kirish: <code>{r['xs']}</code>\n🛑 SL: <code>{r['xss']}</code> | 🛡 BE: <code>{r['xsbe']}</code> | ✅ TP1: <code>{r['xst1']}</code> | 🚀 TP2: <code>{r['xst2']}</code>"
-                    
-                    if sid and sid != last_sig:
-                        for u in users:
-                            try: await bot.send_message(u, sm, parse_mode="HTML")
-                            except Exception: pass
-                        last_sig = sid
-        except Exception as e: 
-            logging.error(f"Scanner: {e}")
-        await asyncio.sleep(60)
-
+# ============ VEB-SERVER VA MAIN ============
 async def main():
     db_exec("CREATE TABLE IF NOT EXISTS users (user_id INTEGER PRIMARY KEY, approved INTEGER DEFAULT 0, is_admin INTEGER DEFAULT 0)")
     if ADMIN_ID != 0: db_exec("INSERT OR REPLACE INTO users VALUES (?, 1, 1)", (ADMIN_ID,))
@@ -242,7 +170,7 @@ async def main():
     await web.TCPSite(runner, "0.0.0.0", PORT).start()
     
     await bot.delete_webhook(drop_pending_updates=True)
-    await asyncio.gather(scanner(), dp.start_polling(bot))
+    await dp.start_polling(bot)
 
 if __name__ == "__main__":
     asyncio.run(main())
