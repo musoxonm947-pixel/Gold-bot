@@ -460,4 +460,210 @@ async def build_signal_text(price, h1, d1, lesson_title=None):
 async def cb_lesson(c: types.CallbackQuery):
     uid = c.from_user.id
     if await check_user(uid) != 1:
+        await c.answer("⛔️ Ruxsat yo'q", show_alert=True) 
+        return
+
+    key = c.data.split(":")[1]
+
+    if key == "umumiy":
+        price, h1, d1 = await get_market_data(need_1h=True, need_1d=True)
+        if price is None or not h1 or not d1:
+            msg = await c.message.answer("⚠️ Bozor ma'lumotlarini olishda xato.", reply_markup=full_lessons_kb())
+            await auto_clean_chat(uid, [msg.message_id], [c.message.message_id])
+            await c.answer()
+            return
+
+        text = "🌟 <b>UMUMIY SIGNAL (XAUUSD)</b>\n\n" + await build_signal_text(price, h1, d1)
+        msg = await c.message.answer(text, reply_markup=full_lessons_kb())
+        await auto_clean_chat(uid, [msg.message_id], [c.message.message_id])
+
+    else:
+        try:
+            num = int(key)
+        except ValueError:
+            await c.answer("Noto'g'ri dars raqami", show_alert=True)
+            return
+
+        title = LESSON_NAMES.get(num, f"{num}-dars")
+        price, h1, d1 = await get_market_data(need_1h=True, need_1d=True)
+        if price is None or not h1 or not d1:
+            msg = await c.message.answer("⚠️ Bozor ma'lumotlarini olishda xato.", reply_markup=full_lessons_kb())
+            await auto_clean_chat(uid, [msg.message_id], [c.message.message_id])
+            await c.answer()
+            return
+
+        text = await build_signal_text(price, h1, d1, lesson_title=f"{num}-dars: {title}")
+        msg = await c.message.answer(text, reply_markup=full_lessons_kb())
+        await auto_clean_chat(uid, [msg.message_id], [c.message.message_id])
+
+    await c.answer()
+
+
+# ============ MENING TAHLILIM VA MENING SIGNALIM ============
+def _make_chart(raw_data: list, kind: str) -> tuple[io.BytesIO, str]:
+    df = pd.DataFrame(raw_data)
+    col_map = {col: str(col).capitalize() for col in df.columns if str(col).lower() in ("open", "high", "low", "close")}
+    df.rename(columns=col_map, inplace=True)
+    for col in ["Open", "High", "Low", "Close"]:
+        df[col] = pd.to_numeric(df[col], errors="coerce")
+    df.dropna(subset=["Open", "High", "Low", "Close"], inplace=True)
+    df.index = pd.date_range(end=datetime.now(UZ_TZ), periods=len(df), freq="1h")
+
+    df["EMA20"] = df["Close"].ewm(span=20, adjust=False).mean()
+    df["EMA50"] = df["Close"].ewm(span=50, adjust=False).mean()
+
+    delta = df["Close"].diff()
+    gain = delta.where(delta > 0, 0).rolling(14).mean()
+    loss = (-delta.where(delta < 0, 0)).rolling(14).mean()
+    df["RSI"] = (100 - (100 / (1 + (gain / loss.replace(0, np.nan))))).fillna(50)
+
+    tr = np.max(pd.concat([
+        df["High"] - df["Low"],
+        np.abs(df["High"] - df["Close"].shift()),
+        np.abs(df["Low"] - df["Close"].shift())
+    ], axis=1), axis=1)
+    df["ATR"] = tr.rolling(14).mean().bfill()
+
+    last = df.iloc[-1]
+    price = float(last["Close"])
+    ema20, ema50 = float(last["EMA20"]), float(last["EMA50"])
+    rsi, atr = float(last["RSI"]), float(last["ATR"])
+    res = float(df.tail(50)["High"].max())
+    sup = float(df.tail(50)["Low"].min())
+    time_str = datetime.now(UZ_TZ).strftime("%Y-%m-%d %H:%M:%S")
+
+    if kind == "tahlil":
+        trend = "🟢 O‘SUVCHI (Bullish)" if price > ema20 > ema50 else ("🔴 TUSHUVCHI (Bearish)" if price < ema20 < ema50 else "🟡 YONBOSH (Range)")
+        plot_df = df.tail(55)
+        apds = [
+            mpf.make_addplot(plot_df["EMA20"], color="#2962FF", width=1.2),
+            mpf.make_addplot(plot_df["EMA50"], color="#FF6D00", width=1.2),
+        ]
+        hlines = dict(hlines=[res, sup], colors=["#EF5350", "#26A69A"], linestyle="--", linewidths=1.2)
+        buf = io.BytesIO()
+        mpf.plot(plot_df, type="candle", style="charles", title="XAUUSD (1H) - Mening Tahlilim", ylabel="Narx ($)", addplot=apds, hlines=hlines, volume=False, savefig=dict(fname=buf, dpi=130, bbox_inches="tight"))
+        buf.seek(0)
+        caption = (
+            f"📊 <b>MENING TAHLILIM (XAUUSD)</b>\n\n"
+            f"💰 Joriy narx: <b>{price:.2f}</b>\n"
+            f"📈 Trend: <b>{trend}</b>\n"
+            f"📉 RSI (14): <b>{rsi:.1f}</b>\n"
+            f"⚡ ATR: <b>{atr:.2f}</b>\n"
+            f"🔺 Qarshilik (High): <b>{res:.2f}</b>\n"
+            f"🔻 Qo‘llab-quvvatlash (Low): <b>{sup:.2f}</b>\n\n"
+            f"⏰ {time_str} (UZT)"
+        )
+        return buf, caption
+
+    sl_dist = max(atr * 1.5, 4.0)
+    if price > ema20 > ema50 and 42 <= rsi <= 68:
+        direction = "BUY (Sotib olish) 🟢"
+        entry, sl = price, price - sl_dist
+        tp1, tp2, tp3 = entry + sl_dist * 1.5, entry + sl_dist * 2.2, entry + sl_dist * 3.0
+    elif price < ema20 < ema50 and 32 <= rsi <= 58:
+        direction = "SELL (Sotish) 🔴"
+        entry, sl = price, price + sl_dist
+        tp1, tp2, tp3 = entry - sl_dist * 1.5, entry - sl_dist * 2.2, entry - sl_dist * 3.0
+    else:
+        buf = io.BytesIO()
+        mpf.plot(df.tail(50), type="candle", style="charles", title="XAUUSD - Kutish Rejimi", ylabel="Narx ($)", volume=False, savefig=dict(fname=buf, dpi=130, bbox_inches="tight"))
+        buf.seek(0)
+        caption = (
+            f"⏳ <b>MENING SIGNALIM — KUTISH REJIMI</b>\n\n"
+            f"💰 Joriy narx: <b>{price:.2f}</b> | RSI: <b>{rsi:.1f}</b>\n"
+            f"⚠️ Bozorda aniq trend tasdiqlanmadi. Depozitni asrash uchun sun'iy signal berilmadi.\n\n"
+            f"⏰ {time_str} (UZT)"
+        )
+        return buf, caption
+
+    buf = io.BytesIO()
+    hlines = dict(hlines=[entry, sl, tp1, tp3], colors=["#2962FF", "#D50000", "#00C853", "#00E676"], linestyle=["-", "--", ":", "-."], linewidths=1.4)
+    mpf.plot(df.tail(50), type="candle", style="charles", title=f"XAUUSD: {direction}", ylabel="Narx ($)", hlines=hlines, volume=False, savefig=dict(fname=buf, dpi=130, bbox_inches="tight"))
+    buf.seek(0)
+    caption = (
+        f"🎯 <b>MENING SIGNALIM: {direction}</b>\n\n"
+        f"📥 Entry: <b>{entry:.2f}</b>\n"
+        f"🛑 Stop-Loss: <b>{sl:.2f}</b>\n"
+        f"✅ TP 1: <b>{tp1:.2f}</b>\n"
+        f"✅ TP 2: <b>{tp2:.2f}</b>\n"
+        f"🏆 TP 3 (1:3 R:R): <b>{tp3:.2f}</b>\n\n"
+        f"⏰ {time_str} (UZT)"
+    )
+    return buf, caption
+
+
+@dp.callback_query(F.data.startswith("extra:"))
+async def cb_extra(c: types.CallbackQuery):
+    uid = c.from_user.id
+    if await check_user(uid) != 1:
         await c.answer("⛔️ Ruxsat yo'q", show_alert=True)
+        return
+
+    kind = c.data.split(":")[1]
+    await c.answer("⏳ Grafik va tahlil tayyorlanmoqda...")
+    wait_msg = await c.message.answer("⏳ <i>Bozor ma'lumotlari yuklanmoqda...</i>")
+
+    try:
+        raw_data = await asyncio.to_thread(bq.ohlc, "XAUUSD", interval="1h", limit=80)
+        if not raw_data or len(raw_data) < 30:
+            await wait_msg.edit_text("⚠️ Bozor ma'lumotlarini olishda xato.", reply_markup=full_lessons_kb())
+            await auto_clean_chat(uid, [wait_msg.message_id], [c.message.message_id])
+            return
+
+        chart_buf, caption = await asyncio.to_thread(_make_chart, raw_data, kind)
+        photo = BufferedInputFile(chart_buf.read(), filename=f"{kind}.png")
+        sent = await c.message.answer_photo(photo=photo, caption=caption, reply_markup=full_lessons_kb())
+        await auto_clean_chat(uid, [sent.message_id], [wait_msg.message_id, c.message.message_id])
+
+    except Exception as e:
+        logger.error(f"Extra handler xatosi: {e}")
+        await wait_msg.edit_text("⚠️ Grafik yaratishda xatolik yuz berdi.", reply_markup=full_lessons_kb())
+        await auto_clean_chat(uid, [wait_msg.message_id], [c.message.message_id])
+
+
+@dp.message()
+async def clean_unknown(m: types.Message):
+    uid = m.from_user.id
+    if await check_user(uid) != 1:
+        try:
+            await m.delete()
+        except Exception:
+            pass
+        return
+    s = await m.answer("🏠 <b>Asosiy menyu</b>\n\nQuyidagi bo'limlardan birini tanlang:", reply_markup=full_lessons_kb())
+    await auto_clean_chat(uid, [s.message_id], [m.message_id])
+
+
+# ============ WEB SERVER VA ISHGA TUSHIRISH ============
+async def health_check(request):
+    return web.Response(text="OK")
+
+
+async def main():
+    await init_db()
+    await bot.set_my_commands([
+        BotCommand(command="start", description="Botni ishga tushirish"),
+        BotCommand(command="admin", description="Admin panel"),
+    ])
+
+    app = web.Application()
+    app.router.add_get("/", health_check)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, "0.0.0.0", PORT)
+    await site.start()
+
+    logger.info("Bot ishga tushmoqda...")
+    try:
+        await bot.delete_webhook(drop_pending_updates=True)
+        await dp.start_polling(bot, allowed_updates=dp.resolve_used_update_types())
+    finally:
+        await bot.session.close()
+
+
+if __name__ == "__main__":
+    try:
+        asyncio.run(main())
+    except (KeyboardInterrupt, SystemExit):
+        logger.info("Bot to'xtatildi.")
+        
