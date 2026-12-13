@@ -45,37 +45,17 @@ def get_price():
         logging.error(f"Narx xatosi: {e}")
         return None
 
-# ============ ANALIZ (Barcha darslar) ============
-def analyze():
-    price = get_price()
-    if not price:
-        return None
-    
+def get_ohlc():
     try:
         ohlc_data = bq.ohlc("XAUUSD", interval="1h", limit=1)
         if ohlc_data:
             bar = ohlc_data[0]
-            O, H, L, S = float(bar["open"]), float(bar["high"]), float(bar["low"]), float(bar["close"])
-        else:
-            O = H = L = S = price
-    except Exception:
-        O = H = L = S = price
-    
-    impuls = S - O
-    umumiy = H - L if (H - L) != 0 else 1
-    kuch = impuls / umumiy
-    harakat_buy = impuls * 1.65
-    harakat_sell = harakat_buy * kuch
-    
-    talab = S + harakat_buy
-    taklif = S - harakat_sell
-    
-    return {
-        "price": price, "O": O, "H": H, "L": L, "S": S,
-        "talab": round(talab, 2), "taklif": round(taklif, 2),
-        "sell_zona": (round(talab + 3, 2), round(talab + 8, 2)),
-        "buy_zona": (round(taklif - 2, 2), round(taklif - 7, 2))
-    }
+            return {
+                "O": float(bar["open"]), "H": float(bar["high"]),
+                "L": float(bar["low"]), "S": float(bar["close"])
+            }
+    except Exception: pass
+    return None
 
 # ============ KLAVIATURA ============
 def lessons_kb():
@@ -86,12 +66,8 @@ def lessons_kb():
         if len(row) == 3:
             buttons.append(row)
             row = []
-    if row:
-        buttons.append(row)
-    
-    # Umumiy signal tugmasini qo'shish
+    if row: buttons.append(row)
     buttons.append([InlineKeyboardButton(text="🌟 UMUMIY SIGNAL", callback_data="dars:umumiy")])
-    
     return InlineKeyboardMarkup(inline_keyboard=buttons)
 
 # ============ HANDLERLAR ============
@@ -109,50 +85,104 @@ async def process_lesson(cb: types.CallbackQuery):
     dars_raqami = cb.data.split(":")[1]
     await cb.message.answer("⏳ Hisoblanmoqda...")
     
-    r = await asyncio.to_thread(analyze)
-    if not r:
+    price = await asyncio.to_thread(get_price)
+    if not price:
         await cb.message.answer("⚠️ Narx olinmadi. Keyinroq urinib ko'ring.")
         return
+
+    ohlc = await asyncio.to_thread(get_ohlc) or {"O": price, "H": price, "L": price, "S": price}
+    matn = ""
+    emoji = "⚖️"
+
+    # ==========================================
+    # HAR BIR DARS UCHUN ALOHIDA MANTIQ
+    # ==========================================
+    if dars_raqami in ["2", "3"]:
+        qadam = 30.22
+        matn = f"📉 <b>SELL Zona:</b> <code>{round(price - qadam, 2)}</code>\n📈 <b>BUY Zona:</b> <code>{round(price + qadam, 2)}</code>"
+        emoji = "⚖️"
         
-    if dars_raqami == "umumiy":
-        # 🌟 UMUMIY SIGNAL MANTIQI
-        orta = (r['H'] + r['L']) / 2
-        yonalish = "BUY" if r['price'] > orta else "SELL"
-        emoji = "🟢" if yonalish == "BUY" else "🔴"
+    elif dars_raqami == "4":
+        buy_entry = (ohlc["H"] + ohlc["L"] + ohlc["S"]) / 2.98
+        sell_entry = (ohlc["H"] + ohlc["L"] + ohlc["S"]) / 3
+        matn = f"🟢 <b>BUY Entry:</b> <code>{round(buy_entry, 2)}</code>\n🛑 SL: <code>{round(buy_entry - 5, 2)}</code>\n\n🔴 <b>SELL Entry:</b> <code>{round(sell_entry, 2)}</code>\n🛑 SL: <code>{round(sell_entry + 5, 2)}</code>"
+        emoji = "⚖️"
+        
+    elif dars_raqami == "5":
+        matn = "📚 <b>5-dars fundamental.</b>\nBot signal chiqarmaydi. Yangiliklar va oltin zaxiralarini o'zingiz tahlil qiling."
+        emoji = "📚"
+        
+    elif dars_raqami == "6":
+        qadam = 26.06
+        matn = f"🟢 <b>BUY Zona:</b> <code>{round(price - qadam, 2)}</code>\n🔴 <b>SELL Zona:</b> <code>{round(price + qadam, 2)}</code>"
+        emoji = "⚖️"
+        
+    elif dars_raqami == "7":
+        matn = f"🔴 <b>SELL Zona:</b> <code>{round(price + 30.22, 2)}</code>\n🟢 <b>BUY Zona:</b> <code>{round(price - 10.22, 2)}</code>"
+        emoji = "⚖️"
+        
+    elif dars_raqami == "8":
+        qadam = 18.42
+        matn = f"🟢 <b>BUY Zona:</b> <code>{round(price - qadam, 2)}</code>\n🔴 <b>SELL Zona:</b> <code>{round(price + qadam, 2)}</code>"
+        emoji = "⚖️"
+        
+    elif dars_raqami == "9":
+        qadam = 11.74
+        matn = f"🟢 <b>BUY Entry:</b> <code>{round(price - qadam, 2)}</code>\n🔴 <b>SELL Entry:</b> <code>{round(price + qadam, 2)}</code>"
+        emoji = "⚖️"
+        
+    elif dars_raqami in ["10", "11"]:
+        matn = f"🟢 <b>BUY Kirish:</b> <code>{round(price - 2, 2)}</code> (SL: <code>{round(price - 7, 2)}</code>)\n🔴 <b>SELL Kirish:</b> <code>{round(price + 3, 2)}</code> (SL: <code>{round(price + 8, 2)}</code>)"
+        emoji = "⚖️"
+        
+    elif dars_raqami == "12":
+        matn = "🛡️ <b>12-dars Risk Menejment.</b>\n1000$ depozit uchun kunlik limit: <code>41.66$</code>\nMaksimal lot: <code>0.03</code>"
+        emoji = "🛡️"
+        
+    elif dars_raqami == "13":
+        impuls = ohlc["S"] - ohlc["O"]
+        umumiy = ohlc["H"] - ohlc["L"] if (ohlc["H"] - ohlc["L"]) != 0 else 1
+        kuch = impuls / umumiy
+        harakat_buy = impuls * 1.65
+        harakat_sell = harakat_buy * kuch
+        
+        talab = ohlc["S"] + harakat_buy
+        taklif = ohlc["S"] - harakat_sell
         
         matn = (
-            f"🌟 <b>UMUMIY SIGNAL (Barcha darslar asosida)</b>\n"
-            f"━━━━━━━━━━━━━━━━━━━━\n"
-            f"💰 <b>Hozirgi narx:</b> <code>{r['price']}</code>\n"
-            f"📐 <b>O'rta qiymat:</b> <code>{round(orta, 2)}</code>\n"
-            f"🎯 <b>Asosiy yo'nalish:</b> {emoji} <b>{yonalish}</b>\n\n"
-            f"🟢 <b>BUY Kirish Zonasi:</b>\n"
-            f"   Kirish: <code>{r['buy_zona'][0]}</code>\n"
-            f"   Stop Loss: <code>{r['buy_zona'][1]}</code>\n\n"
-            f"🔴 <b>SELL Kirish Zonasi:</b>\n"
-            f"   Kirish: <code>{r['sell_zona'][0]}</code>\n"
-            f"   Stop Loss: <code>{r['sell_zona'][1]}</code>\n"
-            f"━━━━━━━━━━━━━━━━━━━━\n"
-            f"⚠️ <i>Faqat demoda sinang! Barcha darslar mantiqi birlashtirildi.</i>"
+            f"📈 <b>Kutilayotgan Talab:</b> <code>{round(talab, 2)}</code>\n"
+            f"📉 <b>Kutilayotgan Taklif:</b> <code>{round(taklif, 2)}</code>\n\n"
+            f"🔴 <b>SELL Zona:</b> <code>{round(talab + 3, 2)}</code> (SL: <code>{round(talab + 8, 2)}</code>)\n"
+            f"🟢 <b>BUY Zona:</b> <code>{round(taklif - 2, 2)}</code> (SL: <code>{round(taklif - 7, 2)}</code>)"
         )
-        await cb.message.answer(matn, parse_mode="HTML")
-        await cb.answer()
-        return
-
-    # Alohida darslar uchun
-    if dars_raqami == "13":
-        matn = f"📈 Kutilayotgan Talab: <code>{r['talab']}</code>\n📉 Kutilayotgan Taklif: <code>{r['taklif']}</code>"
-    elif dars_raqami == "14":
-        orta = (r['H'] + r['L']) / 2
-        yonalish = "BUY" if r['price'] > orta else "SELL"
-        matn = f"📐 O'rta: <code>{round(orta,2)}</code>\n🎯 Yo'nalish: <b>{yonalish}</b>"
-    else:
-        matn = f"📊 Hozirgi narx: <code>{r['price']}</code>\n📈 Talab: <code>{r['talab']}</code>\n📉 Taklif: <code>{r['taklif']}</code>"
+        emoji = "⚖️"
         
+    elif dars_raqami == "14":
+        orta = (ohlc["H"] + ohlc["L"]) / 2
+        yonalish = "BUY" if price > orta else "SELL"
+        emoji = "🟢" if yonalish == "BUY" else "🔴"
+        matn = f"📐 <b>O'rta Qiymat:</b> <code>{round(orta, 2)}</code>\n🎯 <b>Yo'nalish:</b> <b>{yonalish}</b>"
+        
+    elif dars_raqami == "umumiy":
+        orta = (ohlc["H"] + ohlc["L"]) / 2
+        yonalish = "BUY" if price > orta else "SELL"
+        emoji = "🟢" if yonalish == "BUY" else "🔴"
+        matn = (
+            f"📐 <b>O'rta Qiymat (Trend):</b> <code>{round(orta, 2)}</code>\n"
+            f"🎯 <b>Asosiy Yo'nalish:</b> <b>{yonalish}</b>\n\n"
+            f"🟢 <b>BUY Kirish:</b> <code>{round(price - 11.74, 2)}</code> (SL: <code>{round(price - 18.42, 2)}</code>)\n"
+            f"🔴 <b>SELL Kirish:</b> <code>{round(price + 26.06, 2)}</code> (SL: <code>{round(price + 30.22, 2)}</code>)"
+        )
+
+    # Xabarni yuborish
+    title = "🌟 UMUMIY SIGNAL" if dars_raqami == "umumiy" else f"{dars_raqami}-DARS SIGNALI"
     await cb.message.answer(
-        f"<b>{dars_raqami}-DARS SIGNALI</b>\n━━━━━━━━━━━━━━━━━━━━\n"
-        f"💰 <b>XAU/USD:</b> <code>{r['price']}</code>\n\n{matn}\n"
-        f"━━━━━━━━━━━━━━━━━━━━\n⚠️ <i>Faqat demoda sinang!</i>",
+        f"{emoji} <b>{title} (XAU/USD)</b>\n"
+        f"━━━━━━━━━━━━━━━━━━━━\n"
+        f"💰 <b>Hozirgi narx:</b> <code>{price}</code>\n\n"
+        f"{matn}\n"
+        f"━━━━━━━━━━━━━━━━━━━━\n"
+        f"⚠️ <i>Faqat demoda sinang!</i>",
         parse_mode="HTML"
     )
     await cb.answer()
