@@ -90,24 +90,30 @@ async def db_exec(q, p=(), fetch=False):
 
 async def check_user(uid, fname=None, uname=None):
     if ADMIN_ID != 0 and uid == ADMIN_ID:
-        await db_exec("""INSERT INTO users (user_id, full_name, username, approved, is_admin) 
-                         VALUES (?, ?, ?, 1, 1) 
-                         ON CONFLICT(user_id) DO UPDATE SET 
-                         full_name=COALESCE(NULLIF(?, ''), full_name), 
-                         username=COALESCE(NULLIF(?, ''), username), 
-                         approved=1, is_admin=1""",
-                      (uid, fname or "", uname or "", fname, uname))
+        await db_exec(
+            """INSERT INTO users (user_id, full_name, username, approved, is_admin) 
+               VALUES (?, ?, ?, 1, 1) 
+               ON CONFLICT(user_id) DO UPDATE SET 
+               full_name=COALESCE(NULLIF(?, ''), full_name), 
+               username=COALESCE(NULLIF(?, ''), username), 
+               approved=1, is_admin=1""",
+            (uid, fname or "", uname or "", fname, uname)
+        )
         return 1
     r = await db_exec("SELECT approved FROM users WHERE user_id=?", (uid,), True)
     if r is None:
         return 0
     if r:
         if fname or uname:
-            await db_exec("UPDATE users SET full_name=COALESCE(NULLIF(?, ''), full_name), username=COALESCE(NULLIF(?, ''), username) WHERE user_id=?",
-                          (fname or "", uname or "", uid))
+            await db_exec(
+                "UPDATE users SET full_name=COALESCE(NULLIF(?, ''), full_name), username=COALESCE(NULLIF(?, ''), username) WHERE user_id=?",
+                (fname or "", uname or "", uid)
+            )
         return r[0][0]
-    await db_exec("INSERT INTO users (user_id, full_name, username, approved, is_admin) VALUES (?, ?, ?, 0, 0)",
-                  (uid, fname or "", uname or ""))
+    await db_exec(
+        "INSERT INTO users (user_id, full_name, username, approved, is_admin) VALUES (?, ?, ?, 0, 0)",
+        (uid, fname or "", uname or "")
+    )
     return 0
 
 async def is_admin(uid):
@@ -117,8 +123,9 @@ async def is_admin(uid):
     return bool(r and r[0][0] == 1)
 
 # ============ KESH ============
-cache_data = {"price": None, "t_price": 0, "ohlc_1h": None, "t_1h": 0, "ohlc_1d": None, "t_1d": 0}
+cache_data = {"price": None, "t_price": 0, "ohlc_1h": None, "t_1h": 0, "ohlc_1d": None, "t_1d": 0, "df_1h": None, "t_df": 0}
 CACHE_TTL = 10
+DF_CACHE_TTL = 60
 api_lock = asyncio.Lock()
 
 async def get_market_data(need_1h=False, need_1d=False):
@@ -192,7 +199,7 @@ def users_inline_kb(users, page=0):
     btns = []
     for uid, fname, appr, is_adm in users[start:end]:
         st = "👑" if is_adm == 1 else ("⏳" if appr == 0 else ("✅" if appr == 1 else ("⏸" if appr == 2 else "🚫")))
-        name = html.escape(fname)[:15] if fname else "Noma'lum"
+        name = html.escape(fname)[:15] if fname else "Nomalum"
         btns.append([InlineKeyboardButton(text=f"{st} {name} (ID: {uid})", callback_data=f"manage_{uid}")])
     nav = []
     if page > 0:
@@ -211,7 +218,12 @@ def manage_user_kb(uid):
          InlineKeyboardButton(text="🔙 Ro'yxatga", callback_data="page_0")]
     ])
 
-# ============ HANDLERLAR ============
+@dp.errors()
+async def global_error_handler(event: types.ErrorEvent):
+    logger.error(f"Global xato: {event.exception}", exc_info=True)
+    return True
+
+# ============ ASOSIY VA ADMIN HANDLERLAR ============
 @dp.message(CommandStart())
 async def cmd_start(m: types.Message, state: FSMContext):
     await state.clear()
@@ -229,246 +241,4 @@ async def cmd_start(m: types.Message, state: FSMContext):
         except TelegramForbiddenError:
             pass
         if ADMIN_ID != 0 and (not user_exists or status == 0):
-            kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="✅ Ruxsat", callback_data=f"ok_{uid}"), InlineKeyboardButton(text="❌ Rad", callback_data=f"no_{uid}")]])
-            try:
-                await bot.send_message(ADMIN_ID, f"🆕 <b>So'rov:</b> {html.escape(fname)} (@{html.escape(uname)})\nID: <code>{uid}</code>", reply_markup=kb, protect_content=False)
-            except Exception:
-                pass
-        return
-    try:
-        m_menu = await m.answer("🏠 <b>Asosiy menyu</b>\n\nQuyidagi bo'limlardan birini tanlang:", reply_markup=full_lessons_kb())
-        await auto_clean_chat(uid, [m_menu.message_id], [m.message_id, m_welcome.message_id])
-    except TelegramForbiddenError:
-        pass
-
-@dp.message(Command("admin"))
-async def cmd_admin(m: types.Message, state: FSMContext):
-    if not await is_admin(m.from_user.id):
-        await m.answer("⛔️ Siz admin emassiz.")
-        return
-    await state.clear()
-    await m.answer("👑 <b>Admin panel</b>\n\nQuyidagi bo'limlardan birini tanlang:", reply_markup=admin_kb())
-
-@dp.message(F.text == "👥 Foydalanuvchilar")
-async def admin_users(m: types.Message):
-    if not await is_admin(m.from_user.id):
-        return
-    users = await db_exec("SELECT user_id, full_name, approved, is_admin FROM users ORDER BY user_id", fetch=True) or []
-    if not users:
-        await m.answer("Foydalanuvchilar topilmadi.")
-        return
-    await m.answer(f"👥 <b>Foydalanuvchilar ro'yxati</b> (Jami: {len(users)})", reply_markup=users_inline_kb(users, 0))
-
-@dp.message(F.text == "📊 Statistika")
-async def admin_stats(m: types.Message):
-    if not await is_admin(m.from_user.id):
-        return
-    total = await db_exec("SELECT COUNT(*) FROM users", fetch=True) or [[0]]
-    approved = await db_exec("SELECT COUNT(*) FROM users WHERE approved=1", fetch=True) or [[0]]
-    pending = await db_exec("SELECT COUNT(*) FROM users WHERE approved=0", fetch=True) or [[0]]
-    await m.answer(f"📊 <b>Statistika</b>\n\n"
-                   f"👥 Jami: {total[0][0]}\n"
-                   f"✅ Tasdiqlangan: {approved[0][0]}\n"
-                   f"⏳ Kutilayotgan: {pending[0][0]}")
-
-@dp.message(F.text == "📢 Barchaga xabar")
-async def admin_broadcast_start(m: types.Message, state: FSMContext):
-    if not await is_admin(m.from_user.id):
-        return
-    await state.set_state(AdminStates.waiting_for_broadcast)
-    await m.answer("📢 <b>Barchaga yuboriladigan xabarni kiriting:</b>\n\nBekor qilish uchun /cancel yuboring.", reply_markup=ReplyKeyboardRemove())
-
-@dp.message(Command("cancel"))
-async def cmd_cancel(m: types.Message, state: FSMContext):
-    await state.clear()
-    await m.answer("Bekor qilindi.", reply_markup=admin_kb() if await is_admin(m.from_user.id) else ReplyKeyboardRemove())
-
-@dp.message(AdminStates.waiting_for_broadcast)
-async def admin_broadcast_send(m: types.Message, state: FSMContext):
-    await state.clear()
-    if not await is_admin(m.from_user.id):
-        return
-    users = await db_exec("SELECT user_id FROM users WHERE approved=1", fetch=True) or []
-    sent, failed = 0, 0
-    msg = await m.answer("⏳ Xabar yuborilmoqda...")
-    for (uid,) in users:
-        try:
-            await m.copy_to(chat_id=uid)
-            sent += 1
-            await asyncio.sleep(0.05)
-        except TelegramForbiddenError:
-            failed += 1
-        except TelegramRetryAfter as e:
-            await asyncio.sleep(e.retry_after)
-        except Exception:
-            failed += 1
-    await msg.edit_text(f"✅ Yuborildi: {sent}\n❌ Xato: {failed}")
-
-@dp.callback_query(F.data.startswith("ok_"))
-async def cb_approve_user(c: types.CallbackQuery):
-    if not await is_admin(c.from_user.id):
-        await c.answer("⛔️ Ruxsat yo'q", show_alert=True)
-        return
-    uid = int(c.data.split("_")[1])
-    await db_exec("UPDATE users SET approved=1 WHERE user_id=?", (uid,))
-    await c.message.edit_text(f"✅ Foydalanuvchi {uid} tasdiqlandi.")
-    await c.answer("Tasdiqlandi")
-
-@dp.callback_query(F.data.startswith("no_"))
-async def cb_reject_user(c: types.CallbackQuery):
-    if not await is_admin(c.from_user.id):
-        await c.answer("⛔️ Ruxsat yo'q", show_alert=True)
-        return
-    uid = int(c.data.split("_")[1])
-    await db_exec("UPDATE users SET approved=2 WHERE user_id=?", (uid,))
-    await c.message.edit_text(f"🚫 Foydalanuvchi {uid} rad etildi.")
-    await c.answer("Rad etildi")
-
-@dp.callback_query(F.data.startswith("force_ok_"))
-async def cb_force_ok(c: types.CallbackQuery):
-    if not await is_admin(c.from_user.id):
-        await c.answer("⛔️ Ruxsat yo'q", show_alert=True)
-        return
-    uid = int(c.data.split("_")[2])
-    await db_exec("UPDATE users SET approved=1 WHERE user_id=?", (uid,))
-    await c.answer("✅ Tasdiqlandi")
-    await c.message.edit_reply_markup(reply_markup=manage_user_kb(uid))
-
-@dp.callback_query(F.data.startswith("force_no_"))
-async def cb_force_no(c: types.CallbackQuery):
-    if not await is_admin(c.from_user.id):
-        await c.answer("⛔️ Ruxsat yo'q", show_alert=True)
-        return
-    uid = int(c.data.split("_")[2])
-    await db_exec("UPDATE users SET approved=2 WHERE user_id=?", (uid,))
-    await c.answer("🚫 Bloklandi")
-    await c.message.edit_reply_markup(reply_markup=manage_user_kb(uid))
-
-@dp.callback_query(F.data.startswith("delete_"))
-async def cb_delete_user(c: types.CallbackQuery):
-    if not await is_admin(c.from_user.id):
-        await c.answer("⛔️ Ruxsat yo'q", show_alert=True)
-        return
-    uid = int(c.data.split("_")[1])
-    await db_exec("DELETE FROM users WHERE user_id=?", (uid,))
-    await c.answer("🗑 O'chirildi")
-    users = await db_exec("SELECT user_id, full_name, approved, is_admin FROM users ORDER BY user_id", fetch=True) or []
-    await c.message.edit_text(f"👥 <b>Foydalanuvchilar</b> (Jami: {len(users)})", reply_markup=users_inline_kb(users, 0))
-
-@dp.callback_query(F.data.startswith("page_"))
-async def cb_page(c: types.CallbackQuery):
-    if not await is_admin(c.from_user.id):
-        await c.answer("⛔️ Ruxsat yo'q", show_alert=True)
-        return
-    page = int(c.data.split("_")[1])
-    users = await db_exec("SELECT user_id, full_name, approved, is_admin FROM users ORDER BY user_id", fetch=True) or []
-    await c.message.edit_reply_markup(reply_markup=users_inline_kb(users, page))
-    await c.answer()
-
-@dp.callback_query(F.data.startswith("manage_"))
-async def cb_manage(c: types.CallbackQuery):
-    if not await is_admin(c.from_user.id):
-        await c.answer("⛔️ Ruxsat yo'q", show_alert=True)
-        return
-    uid = int(c.data.split("_")[1])
-    r = await db_exec("SELECT full_name, approved FROM users WHERE user_id=?", (uid,), True)
-    if not r:
-        await c.answer("Foydalanuvchi topilmadi", show_alert=True)
-        return
-    fname, appr = r[0]
-    status_text = "✅ Tasdiqlangan" if appr == 1 else ("⏳ Kutilmoqda" if appr == 0 else ("⏸ To'xtatilgan" if appr == 2 else "🚫 Bloklangan"))
-    await c.message.edit_text(f"👤 <b>{html.escape(fname or 'Noma\\'lum')}</b>\nID: <code>{uid}</code>\nHolat: {status_text}", reply_markup=manage_user_kb(uid))
-    await c.answer()
-
-# ============ DARSLAR VA TAHLIL ============
-LESSON_NAMES = {
-    2: "Trend tushunchasi",
-    3: "Qo'llab-quvvatlash va Qarshilik",
-    4: "Shamlar (Candlestick) tahlili",
-    5: "Indikatorlar",
-    6: "Risk menejmenti",
-    7: "Stop-Loss va Take-Profit",
-    8: "Savdo psixologiyasi",
-    9: "Order turlari",
-    10: "Treyder kun tartibi",
-    11: "XAUUSD (Oltin) spetsifikasi",
-    12: "Yangiliklar ta'siri",
-    13: "Savdo jurnali",
-    14: "Xulosa va amaliyot",
-}
-
-async def build_signal_text(price, h1, d1, lesson_title=None):
-    """Darslar va signal uchun matnni hisoblaydi (jonli narxga asoslanib)."""
-    if h1['S'] > h1['O']:
-        signal, emoji = "BUY (Sotib olish)", "🟢"
-        sl = round(price - 5, 2)
-        tp = round(price + 10, 2)
-        zone = f"🟢 BUY zonasi: {round(price - 2, 2)} — {price}"
-    else:
-        signal, emoji = "SELL (Sotish)", "🔴"
-        sl = round(price + 5, 2)
-        tp = round(price - 10, 2)
-        zone = f"🔴 SELL zonasi: {price} — {round(price + 2, 2)}"
-
-    head = f"📘 <b>{lesson_title}</b>\n\n" if lesson_title else ""
-    return (
-        f"{head}"
-        f"💰 Joriy narx: <b>{price}</b>\n"
-        f"{emoji} Signal: <b>{signal}</b>\n"
-        f"{zone}\n"
-        f"🛑 Stop-Loss: {sl}\n"
-        f"✅ Take-Profit: {tp}\n"
-        f"🕐 1H: O={h1['O']} H={h1['H']} L={h1['L']} C={h1['S']}\n"
-        f"📅 1D: O={d1['O']} H={d1['H']} L={d1['L']} C={d1['S']}\n\n"
-        f"⏰ {datetime.now(UZ_TZ).strftime('%Y-%m-%d %H:%M:%S')} (UZT)"
-    )
-
-@dp.callback_query(F.data.startswith("dars:"))
-async def cb_lesson(c: types.CallbackQuery):
-    uid = c.from_user.id
-    if await check_user(uid) != 1:
-        await c.answer("⛔️ Ruxsat yo'q", show_alert=True)
-        return
-
-    key = c.data.split(":")[1]
-
-    if key == "umumiy":
-        price, h1, d1 = await get_market_data(need_1h=True, need_1d=True)
-        if price is None:
-            await c.message.answer("⚠️ Bozor ma'lumotlarini olishda xato. Keyinroq urinib ko'ring.")
-            await c.answer()
-            return
-        text = (f"🌟 <b>UMUMIY SIGNAL (XAUUSD)</b>\n\n"
-                + await build_signal_text(price, h1, d1))
-        msg = await c.message.answer(text)
-        await auto_clean_chat(uid, [msg.message_id], [c.message.message_id])
-
-    else:
-        try:
-            num = int(key)
-        except ValueError:
-            await c.answer("Noto'g'ri dars raqami", show_alert=True)
-            return
-
-        title = LESSON_NAMES.get(num, f"{num}-dars")
-        price, h1, d1 = await get_market_data(need_1h=True, need_1d=True)
-        if price is None:
-            await c.message.answer("⚠️ Bozor ma'lumotlarini olishda xato.")
-            await c.answer()
-            return
-
-        text = await build_signal_text(price, h1, d1, lesson_title=f"{num}-dars: {title}")
-        msg = await c.message.answer(text)
-        await auto_clean_chat(uid, [msg.message_id], [c.message.message_id])
-
-    await c.answer()
-
-@dp.callback_query(F.data.startswith("extra:"))
-async def cb_extra(c: types.CallbackQuery):
-    uid = c.from_user.id
-    if await check_user(uid) != 1:
-        await c.answer("⛔️ Ruxsat yo'q", show_alert=True)
-        return
-
-    kind = c.data.split(":")[1]
-    price, h1, d1 = await get_market_data(need_1h=True, need_1d
+    
