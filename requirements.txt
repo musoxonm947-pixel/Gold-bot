@@ -1,4 +1,8 @@
-aiogram==3.13.1
-aiosqlite==0.20.0
-biquote==0.4.0
-aiohttp==3.9.5
+aiogram>=3.7.0
+aiosqlite
+aiohttp
+matplotlib
+pandas
+numpy
+mplfinance
+biquote
