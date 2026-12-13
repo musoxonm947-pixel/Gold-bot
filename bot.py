@@ -182,7 +182,7 @@ async def admin_users(m: types.Message):
     if not users:
         return await m.answer("Bazada foydalanuvchilar yo'q.")
     await m.answer(f"👥 <b>Jami: {len(users)}</b>", reply_markup=users_inline_kb(users, 0), protect_content=False)
-    @dp.callback_query(F.data.startswith("page_"))
+@dp.callback_query(F.data.startswith("page_"))
 async def paginate_users(cb: types.CallbackQuery):
     if not await is_admin(cb.from_user.id):
         return await cb.answer("Ruxsat yo'q!", show_alert=True)
@@ -350,8 +350,7 @@ async def handle_cb(cb: types.CallbackQuery):
         except Exception:
             pass
     await cb.answer()
-
-# ============ DARS HANDLERI ============
+    # ============ DARS HANDLERI ============
 @dp.callback_query(F.data.startswith("dars:"))
 async def process_lesson(cb: types.CallbackQuery):
     if await check_user(cb.from_user.id) != 1:
@@ -391,4 +390,63 @@ async def process_lesson(cb: types.CallbackQuery):
         matn = f"📉 <b>SELL Zona:</b> <b>{round(price - 30.22, 2)}</b>\n📈 <b>BUY Zona:</b> <b>{round(price + 30.22, 2)}</b>"
     elif dars == "4":
         pivot = (ohlc_1h["H"] + ohlc_1h["L"] + ohlc_1h["S"]) / 3
+        matn = f"🟢 <b>BUY Entry:</b> <b>{round(pivot, 2)}</b> (SL: <b>{round(pivot-5, 2)}</b>)\n🔴 <b>SELL Entry:</b> <b>{round(pivot, 2)}</b> (SL: <b>{round(pivot+5, 2)}</b>)"
+    elif dars == "6":
+        matn = f"🟢 <b>BUY Zona:</b> <b>{round(price - 26.06, 2)}</b>\n🔴 <b>SELL Zona:</b> <b>{round(price + 26.06, 2)}</b>"
+    elif dars == "7":
+        matn = f"🔴 <b>SELL Zona:</b> <b>{round(price + 30.22, 2)}</b>\n🟢 <b>BUY Zona:</b> <b>{round(price - 10.22, 2)}</b>"
+    elif dars == "8":
+        matn = f"🟢 <b>BUY Zona:</b> <b>{round(price - 18.42, 2)}</b>\n🔴 <b>SELL Zona:</b> <b>{round(price + 18.42, 2)}</b>"
+    elif dars == "9":
+        matn = f"🟢 <b>BUY Entry:</b> <b>{round(price - 11.74, 2)}</b>\n🔴 <b>SELL Entry:</b> <b>{round(price + 11.74, 2)}</b>"
+    elif dars in ["10", "11"]:
+        matn = f"🟢 <b>BUY Kirish:</b> <b>{round(price - 2, 2)}</b> (SL: <b>{round(price - 7, 2)}</b>)\n🔴 <b>SELL Kirish:</b> <b>{round(price + 3, 2)}</b> (SL: <b>{round(price + 8, 2)}</b>)"
+    elif dars == "13":
+        O, H, L, S = ohlc_1h["O"], ohlc_1h["H"], ohlc_1h["L"], ohlc_1h["S"]
+        imp = abs(S - O)
+        kuch = imp / (H - L if (H - L) != 0 else 1)
+        talab = S + (imp * 1.65)
+        taklif = S - ((imp * 1.65) * kuch)
+        matn = f"📈 <b>Talab:</b> <b>{round(talab, 2)}</b>\n📉 <b>Taklif:</b> <b>{round(taklif, 2)}</b>\n\n🔴 <b>SELL:</b> <b>{round(talab + 3, 2)}</b> (SL: <b>{round(talab + 8, 2)}</b>)\n🟢 <b>BUY:</b> <b>{round(taklif - 2, 2)}</b> (SL: <b>{round(taklif - 7, 2)}</b>)"
+    elif dars == "14":
+        orta = (ohlc_1d["H"] + ohlc_1d["L"]) / 2
+        yonalish = "BUY" if price > orta else "SELL"
+        emoji = "🟢" if yonalish == "BUY" else "🔴"
+        matn = f"📐 <b>Kunlik O'rta:</b> <b>{round(orta, 2)}</b>\n🎯 <b>Yo'nalish:</b> <b>{yonalish}</b>"
+    elif dars == "umumiy":
+        O, H, L, S = ohlc_1h["O"], ohlc_1h["H"], ohlc_1h["L"], ohlc_1h["S"]
+        imp = abs(S - O)
+        kuch = imp / (H - L if (H - L) != 0 else 1)
+        talab = S + (imp * 1.65)
+        taklif = S - ((imp * 1.65) * kuch)
+        orta = (ohlc_1d["H"] + ohlc_1d["L"]) / 2
+        yonalish = "BUY 🟢" if price > orta else "SELL 🔴"
+        emoji = "🌟"
+        matn = f"🧭 <b>Kunlik O'rta:</b> <b>{round(orta, 2)}</b> ({yonalish})\n📈 <b>Talab:</b> <b>{round(talab, 2)}</b> | 📉 <b>Taklif:</b> <b>{round(taklif, 2)}</b>\n\n🟢 <b>BUY Kirish:</b> <b>{round(taklif - 2, 2)}</b> (SL: <b>{round(taklif - 7, 2)}</b>)\n🔴 <b>SELL Kirish:</b> <b>{round(talab + 3, 2)}</b> (SL: <b>{round(talab + 8, 2)}</b>)"
+
+    title = "UMUMIY SIGNAL" if dars == "umumiy" else f"{dars}-DARS"
+    javob = f"{emoji} <b>{title}</b> | ⏰ {time_str}\n💰 <b>XAUUSD Narx:</b> <b>{price}</b>\n━━━━━━━━━━━━━━━━━━━━\n{matn}\n━━━━━━━━━━━━━━━━━━━━\n⚠️ <i>Faqat demoda sinang!</i>"
+    try:
+        await wait_msg.edit_text(javob, reply_markup=lessons_kb())
+    except TelegramBadRequest:
+        pass
+
+# ============ SERVER VA ISHGA TUSHIRISH ============
+async def health_check(request):
+    return web.Response(text="Bot ishlamoqda!")
+
+async def main():
+    await init_db()
+    await bot.set_my_commands([BotCommand(command="start", description="Botni ishga tushirish"), BotCommand(command="admin", description="Admin panel"), BotCommand(command="cancel", description="Amalni bekor qilish")])
+    app = web.Application()
+    app.router.add_get("/", health_check)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, "0.0.0.0", PORT)
+    await site.start()
+    await bot.delete_webhook(drop_pending_updates=True)
+    await dp.start_polling(bot)
+
+if __name__ == "__main__":
+    asyncio.run(main())
     
