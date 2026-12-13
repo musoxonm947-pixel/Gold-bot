@@ -223,7 +223,7 @@ async def global_error_handler(event: types.ErrorEvent):
     logger.error(f"Global xato: {event.exception}", exc_info=True)
     return True
 
-# ============ ASOSIY VA ADMIN HANDLERLAR ============
+# ============ HANDLERLAR ============
 @dp.message(CommandStart())
 async def cmd_start(m: types.Message, state: FSMContext):
     await state.clear()
@@ -241,4 +241,223 @@ async def cmd_start(m: types.Message, state: FSMContext):
         except TelegramForbiddenError:
             pass
         if ADMIN_ID != 0 and (not user_exists or status == 0):
-    
+            kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="✅ Ruxsat", callback_data=f"ok_{uid}"), InlineKeyboardButton(text="❌ Rad", callback_data=f"no_{uid}")]])
+            try:
+                await bot.send_message(ADMIN_ID, f"🆕 <b>So'rov:</b> {html.escape(fname)} (@{html.escape(uname)})\nID: <code>{uid}</code>", reply_markup=kb, protect_content=False)
+            except Exception as e:
+                logger.error(f"Adminga xabar yuborishda xato: {e}")
+        return
+    try:
+        m_menu = await m.answer("🏠 <b>Asosiy menyu</b>\n\nQuyidagi bo'limlardan birini tanlang:", reply_markup=full_lessons_kb())
+        await auto_clean_chat(uid, [m_menu.message_id], [m.message_id, m_welcome.message_id])
+    except TelegramForbiddenError:
+        pass
+
+@dp.message(Command("admin"))
+async def cmd_admin(m: types.Message, state: FSMContext):
+    if not await is_admin(m.from_user.id):
+        await m.answer("⛔️ Siz admin emassiz.")
+        return
+    await state.clear()
+    msg = await m.answer("👑 <b>Admin panel</b>\n\nQuyidagi bo'limlardan birini tanlang:", reply_markup=admin_kb())
+    await auto_clean_chat(m.from_user.id, [msg.message_id], [m.message_id])
+
+@dp.message(F.text == "🔙 Orqaga")
+async def admin_back(m: types.Message, state: FSMContext):
+    await state.clear()
+    msg = await m.answer("🏠 <b>Asosiy menyu</b>\n\nQuyidagi bo'limlardan birini tanlang:", reply_markup=full_lessons_kb())
+    await auto_clean_chat(m.from_user.id, [msg.message_id], [m.message_id])
+
+@dp.message(F.text == "👥 Foydalanuvchilar")
+async def admin_users(m: types.Message):
+    if not await is_admin(m.from_user.id):
+        return
+    users = await db_exec("SELECT user_id, full_name, approved, is_admin FROM users ORDER BY user_id", fetch=True) or []
+    if not users:
+        msg = await m.answer("Foydalanuvchilar topilmadi.", reply_markup=admin_kb())
+        await auto_clean_chat(m.from_user.id, [msg.message_id], [m.message_id])
+        return
+    msg = await m.answer(f"👥 <b>Foydalanuvchilar ro'yxati</b> (Jami: {len(users)})", reply_markup=users_inline_kb(users, 0))
+    await auto_clean_chat(m.from_user.id, [msg.message_id], [m.message_id])
+
+@dp.message(F.text == "📊 Statistika")
+async def admin_stats(m: types.Message):
+    if not await is_admin(m.from_user.id):
+        return
+    total = await db_exec("SELECT COUNT(*) FROM users", fetch=True) or [[0]]
+    approved = await db_exec("SELECT COUNT(*) FROM users WHERE approved=1", fetch=True) or [[0]]
+    pending = await db_exec("SELECT COUNT(*) FROM users WHERE approved=0", fetch=True) or [[0]]
+    msg = await m.answer(f"📊 <b>Statistika</b>\n\n"
+                   f"👥 Jami: {total[0][0]}\n"
+                   f"✅ Tasdiqlangan: {approved[0][0]}\n"
+                   f"⏳ Kutilayotgan: {pending[0][0]}", reply_markup=admin_kb())
+    await auto_clean_chat(m.from_user.id, [msg.message_id], [m.message_id])
+
+@dp.message(F.text == "📢 Barchaga xabar")
+async def admin_broadcast_start(m: types.Message, state: FSMContext):
+    if not await is_admin(m.from_user.id):
+        return
+    await state.set_state(AdminStates.waiting_for_broadcast)
+    msg = await m.answer("📢 <b>Barchaga yuboriladigan xabarni kiriting:</b>\n\nBekor qilish uchun /cancel yuboring.", reply_markup=ReplyKeyboardRemove())
+    await auto_clean_chat(m.from_user.id, [msg.message_id], [m.message_id])
+
+@dp.message(Command("cancel"))
+async def cmd_cancel(m: types.Message, state: FSMContext):
+    await state.clear()
+    msg = await m.answer("Bekor qilindi.", reply_markup=admin_kb() if await is_admin(m.from_user.id) else full_lessons_kb())
+    await auto_clean_chat(m.from_user.id, [msg.message_id], [m.message_id])
+
+@dp.message(AdminStates.waiting_for_broadcast)
+async def admin_broadcast_send(m: types.Message, state: FSMContext):
+    await state.clear()
+    if not await is_admin(m.from_user.id):
+        return
+    users = await db_exec("SELECT user_id FROM users WHERE approved=1", fetch=True) or []
+    sent, failed = 0, 0
+    msg = await m.answer("⏳ Xabar yuborilmoqda...")
+    for (uid,) in users:
+        try:
+            await m.copy_to(chat_id=uid)
+            sent += 1
+            await asyncio.sleep(0.05)
+        except TelegramForbiddenError:
+            failed += 1
+        except TelegramRetryAfter as e:
+            await asyncio.sleep(e.retry_after)
+        except Exception:
+            failed += 1
+    await msg.edit_text(f"✅ Yuborildi: {sent}\n❌ Xato: {failed}", reply_markup=admin_kb())
+
+@dp.callback_query(F.data.startswith("ok_"))
+async def cb_approve_user(c: types.CallbackQuery):
+    if not await is_admin(c.from_user.id):
+        await c.answer("⛔️ Ruxsat yo'q", show_alert=True)
+        return
+    uid = int(c.data.split("_")[1])
+    await db_exec("UPDATE users SET approved=1 WHERE user_id=?", (uid,))
+    await c.message.edit_text(f"✅ Foydalanuvchi {uid} tasdiqlandi.")
+    await c.answer("Tasdiqlandi")
+    try:
+        menu_msg = await bot.send_message(uid, "🎉 <b>Tabriklaymiz! Admin sizga ruxsat berdi.</b>\n\n🏠 Asosiy menyu:", reply_markup=full_lessons_kb())
+        USER_LAST_MSGS[uid] = [menu_msg.message_id]
+    except Exception as e:
+        logger.error(f"Ruxsat berilganda xabar yuborishda xato: {e}")
+
+@dp.callback_query(F.data.startswith("no_"))
+async def cb_reject_user(c: types.CallbackQuery):
+    if not await is_admin(c.from_user.id):
+        await c.answer("⛔️ Ruxsat yo'q", show_alert=True)
+        return
+    uid = int(c.data.split("_")[1])
+    await db_exec("UPDATE users SET approved=2 WHERE user_id=?", (uid,))
+    await c.message.edit_text(f"🚫 Foydalanuvchi {uid} rad etildi.")
+    await c.answer("Rad etildi")
+
+@dp.callback_query(F.data.startswith("force_ok_"))
+async def cb_force_ok(c: types.CallbackQuery):
+    if not await is_admin(c.from_user.id):
+        await c.answer("⛔️ Ruxsat yo'q", show_alert=True)
+        return
+    uid = int(c.data.split("_")[2])
+    await db_exec("UPDATE users SET approved=1 WHERE user_id=?", (uid,))
+    await c.answer("✅ Tasdiqlandi")
+    await c.message.edit_reply_markup(reply_markup=manage_user_kb(uid))
+    try:
+        menu_msg = await bot.send_message(uid, "🎉 <b>Admin sizga ruxsat berdi.</b>\n\n🏠 Asosiy menyu:", reply_markup=full_lessons_kb())
+        USER_LAST_MSGS[uid] = [menu_msg.message_id]
+    except Exception:
+        pass
+
+@dp.callback_query(F.data.startswith("force_no_"))
+async def cb_force_no(c: types.CallbackQuery):
+    if not await is_admin(c.from_user.id):
+        await c.answer("⛔️ Ruxsat yo'q", show_alert=True)
+        return
+    uid = int(c.data.split("_")[2])
+    await db_exec("UPDATE users SET approved=2 WHERE user_id=?", (uid,))
+    await c.answer("🚫 Bloklandi")
+    await c.message.edit_reply_markup(reply_markup=manage_user_kb(uid))
+
+@dp.callback_query(F.data.startswith("delete_"))
+async def cb_delete_user(c: types.CallbackQuery):
+    if not await is_admin(c.from_user.id):
+        await c.answer("⛔️ Ruxsat yo'q", show_alert=True)
+        return
+    uid = int(c.data.split("_")[1])
+    await db_exec("DELETE FROM users WHERE user_id=?", (uid,))
+    await c.answer("🗑 O'chirildi")
+    users = await db_exec("SELECT user_id, full_name, approved, is_admin FROM users ORDER BY user_id", fetch=True) or []
+    await c.message.edit_text(f"👥 <b>Foydalanuvchilar</b> (Jami: {len(users)})", reply_markup=users_inline_kb(users, 0))
+
+@dp.callback_query(F.data.startswith("page_"))
+async def cb_page(c: types.CallbackQuery):
+    if not await is_admin(c.from_user.id):
+        await c.answer("⛔️ Ruxsat yo'q", show_alert=True)
+        return
+    page = int(c.data.split("_")[1])
+    users = await db_exec("SELECT user_id, full_name, approved, is_admin FROM users ORDER BY user_id", fetch=True) or []
+    await c.message.edit_reply_markup(reply_markup=users_inline_kb(users, page))
+    await c.answer()
+
+@dp.callback_query(F.data.startswith("manage_"))
+async def cb_manage(c: types.CallbackQuery):
+    if not await is_admin(c.from_user.id):
+        await c.answer("⛔️ Ruxsat yo'q", show_alert=True)
+        return
+    uid = int(c.data.split("_")[1])
+    r = await db_exec("SELECT full_name, approved FROM users WHERE user_id=?", (uid,), True)
+    if not r:
+        await c.answer("Foydalanuvchi topilmadi", show_alert=True)
+        return
+    fname, appr = r[0]
+    status_text = "✅ Tasdiqlangan" if appr == 1 else ("⏳ Kutilmoqda" if appr == 0 else ("⏸ To'xtatilgan" if appr == 2 else "🚫 Bloklangan"))
+    await c.message.edit_text(f"👤 <b>{html.escape(fname or 'Nomalum')}</b>\nID: <code>{uid}</code>\nHolat: {status_text}", reply_markup=manage_user_kb(uid))
+    await c.answer()
+
+# ============ DARSLAR VA TAHLIL ============
+LESSON_NAMES = {
+    2: "Trend tushunchasi",
+    3: "Qo'llab-quvvatlash va Qarshilik",
+    4: "Shamlar (Candlestick) tahlili",
+    5: "Indikatorlar",
+    6: "Risk menejmenti",
+    7: "Stop-Loss va Take-Profit",
+    8: "Savdo psixologiyasi",
+    9: "Order turlari",
+    10: "Treyder kun tartibi",
+    11: "XAUUSD (Oltin) spetsifikasi",
+    12: "Yangiliklar ta'siri",
+    13: "Savdo jurnali",
+    14: "Xulosa va amaliyot",
+}
+
+async def build_signal_text(price, h1, d1, lesson_title=None):
+    if h1['S'] > h1['O']:
+        signal, emoji = "BUY (Sotib olish)", "🟢"
+        sl = round(price - 5, 2)
+        tp = round(price + 10, 2)
+        zone = f"🟢 BUY zonasi: {round(price - 2, 2)} — {price}"
+    else:
+        signal, emoji = "SELL (Sotish)", "🔴"
+        sl = round(price + 5, 2)
+        tp = round(price - 10, 2)
+        zone = f"🔴 SELL zonasi: {price} — {round(price + 2, 2)}"
+
+    head = f"📘 <b>{lesson_title}</b>\n\n" if lesson_title else ""
+    return (
+        f"{head}"
+        f"💰 Joriy narx: <b>{price}</b>\n"
+        f"{emoji} Signal: <b>{signal}</b>\n"
+        f"{zone}\n"
+        f"🛑 Stop-Loss: {sl}\n"
+        f"✅ Take-Profit: {tp}\n"
+        f"🕐 1H: O={h1['O']} H={h1['H']} L={h1['L']} C={h1['S']}\n"
+        f"📅 1D: O={d1['O']} H={d1['H']} L={d1['L']} C={d1['S']}\n\n"
+        f"⏰ {datetime.now(UZ_TZ).strftime('%Y-%m-%d %H:%M:%S')} (UZT)"
+    )
+
+@dp.callback_query(F.data.startswith("dars:"))
+async def cb_lesson(c: types.CallbackQuery):
+    uid = c.from_user.id
+    if await check_user(uid) != 1:
+        await c.answer("⛔️ Ru
