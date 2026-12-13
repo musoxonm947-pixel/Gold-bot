@@ -460,4 +460,4 @@ async def build_signal_text(price, h1, d1, lesson_title=None):
 async def cb_lesson(c: types.CallbackQuery):
     uid = c.from_user.id
     if await check_user(uid) != 1:
-        await c.answer("⛔️ Ru
+        await c.answer("⛔️ Ruxsat yo'q", show_alert=True)
