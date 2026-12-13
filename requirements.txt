@@ -1,4 +1,5 @@
 aiogram==3.13.1
-yfinance
-aiohttp
-biquote
+yfinance==0.2.37
+biquote==0.4.0
+aiohttp==3.9.5
+pandas==2.2.2
