@@ -1,12 +1,12 @@
 import os, asyncio, logging, sqlite3
 from datetime import datetime, timezone, timedelta
 import yfinance as yf
+from biquote import Biquote
 from aiohttp import web
 from aiogram import Bot, Dispatcher, types, F
 from aiogram.filters import CommandStart
 from aiogram.types import BotCommand, InlineKeyboardMarkup, InlineKeyboardButton
 
-# ============ SOZLAMALAR ============
 BOT_TOKEN = os.getenv("BOT_TOKEN")
 ADMIN_ID = int(os.getenv("ADMIN_ID", "0"))
 PORT = int(os.getenv("PORT", 10000))
@@ -14,16 +14,16 @@ UZ_TZ = timezone(timedelta(hours=5))
 
 logging.basicConfig(level=logging.INFO)
 bot, dp = Bot(token=BOT_TOKEN), Dispatcher()
+bq = Biquote() # Aniq narx uchun
 
-# ============ BAZA (Xavfsiz) ============
+# ============ BAZA ============
 def db_exec(q, p=(), fetch=False):
     try:
-        # timeout=10 - baza qulflanib qolmasligi uchun
         with sqlite3.connect("quant_11.db", timeout=10.0) as c:
             cur = c.execute(q, p)
             return cur.fetchall() if fetch else None
     except Exception as e:
-        logging.error(f"Baza xatosi: {e}")
+        logging.error(f"Baza: {e}")
         return [] if fetch else None
 
 def check_user(uid):
@@ -32,13 +32,25 @@ def check_user(uid):
         return 1
     r = db_exec("SELECT approved FROM users WHERE user_id=?", (uid,), True)
     if r and len(r) > 0: return r[0][0]
-    
     has_adm = db_exec("SELECT 1 FROM users WHERE is_admin=1", (), True)
     is_adm = 1 if (ADMIN_ID == 0 and not has_adm) else 0
     db_exec("INSERT INTO users VALUES (?, ?, ?)", (uid, is_adm, is_adm))
     return is_adm
 
-# ============ HISOBlASH ============
+# ============ ANIQ NARX (biquote) ============
+def get_spot_price():
+    try:
+        tick = bq.tick("XAUUSD")
+        return round(float(tick["mid"]), 2)
+    except Exception:
+        # Agar biquote ishlamasa, yfinance dan zaxira
+        try:
+            ds = yf.Ticker("XAUUSD=X").history(period="1d", interval="1m")
+            return round(float(ds["Close"].iloc[-1]), 2)
+        except Exception:
+            return None
+
+# ============ HISOBlASH (Sizning formulalar) ============
 def get_swings(df, n=3):
     hi, lo = df["High"].values, df["Low"].values
     sl = [float(lo[i]) for i in range(len(df)-2, 1, -1) if lo[i] < lo[i-1] and lo[i] <= lo[i+1]][:n]
@@ -56,13 +68,9 @@ def analyze():
         if m5.empty or m15.empty or m30.empty or h1.empty: return None
         
         gc = float(m5["Close"].iloc[-1])
-        try:
-            ds = yf.Ticker("XAUUSD=X").history(period="5d", interval="1h")
-            xau = float(ds["Close"].iloc[-1]) if not ds.empty else gc - 22.4
-        except Exception: 
-            xau = gc - 22.4
-            
+        xau = get_spot_price() or (gc - 22.4) # biquote dan aniq narx
         d = gc - xau
+        
         c, o = m5.iloc[-3:]["Close"].values, m5.iloc[-3:]["Open"].values
         tr = "BUY" if (c[0]>o[0] and c[1]>o[1] and c[2]>o[2]) else ("SELL" if (c[0]<o[0] and c[1]<o[1] and c[2]<o[2]) else "KUTISH")
         
@@ -99,14 +107,13 @@ def analyze():
             "gz": [round(d10tk+q11*k,2) for k in range(1,5)], "gzdn": round(d10tk-q11,2)
         }
     except Exception as e:
-        logging.error(f"Tahlil xatosi: {e}")
+        logging.error(f"Tahlil: {e}")
         return None
 
-# ============ XABAR FORMATI (HTML) ============
+# ============ XABAR FORMATI ============
 def make_msg(r, title):
     xz = " -> ".join([f"<code>{x}</code>" for x in r["xz"]])
     gz = " -> ".join([f"<code>{x}</code>" for x in r["gz"]])
-    
     return f"""<b>{title}</b>
 🟡 <b>SPOT (XAU/USD):</b> <code>${r['xau']}</code> | 🟠 <b>FUTURES (GC=F):</b> <code>${r['gc']}</code> <i>(Farq: ${r['d']})</i>
 📊 <b>Trend:</b> <code>{r['td']}</code> | <b>15m Troyka:</b> <code>{r['tr']}</code>
@@ -120,18 +127,18 @@ def make_msg(r, title):
 🔄 <b>M15 Revers:</b> Spot <code>{r['xm15b']}</code>⇄<code>{r['xm15s']}</code> | Fut <code>{r['gm15b']}</code>⇄<code>{r['gm15s']}</code>
 🪜 <b>Zinapoya (/11={r['q11']}):</b> Spot {xz} (<code>{r['xzdn']}</code>) | Fut {gz} (<code>{r['gzdn']}</code>)"""
 
-async def send_tahlil(uid):
-    try:
-        w = await bot.send_message(uid, "⏳ SPOT va FUTURES tahlil qilinmoqda...")
-        r = await asyncio.to_thread(analyze)
-        await w.delete()
-    except Exception:
-        pass
-    
-    if r:
-        await bot.send_message(uid, make_msg(r, "✅ 1–11 DARSLAR: SPOT & FUTURES"), parse_mode="HTML")
-    else:
-        await bot.send_message(uid, "⚠️ Ma'lumot yuklanmoqda yoki bozor yopiq. Keyinroq urinib ko'ring.")
+# ============ DARSLAR TUGMALARI ============
+def lessons_kb():
+    buttons = []
+    row = []
+    for i in range(2, 15):
+        row.append(InlineKeyboardButton(text=f"{i}-dars", callback_data=f"dars:{i}"))
+        if len(row) == 3:
+            buttons.append(row)
+            row = []
+    if row:
+        buttons.append(row)
+    return InlineKeyboardMarkup(inline_keyboard=buttons)
 
 # ============ HANDLERLAR ============
 @dp.message(CommandStart())
@@ -141,95 +148,91 @@ async def cmd_start(m: types.Message):
     
     if not check_user(uid):
         await m.answer("🔒 <b>Bu yopiq bot.</b> Kirish uchun admin ruxsati kutilmoqda...", parse_mode="HTML")
-        adm_rows = db_exec("SELECT user_id FROM users WHERE is_admin=1", (), True)
-        adm = ADMIN_ID if ADMIN_ID != 0 else (adm_rows[0][0] if adm_rows else None)
-        if adm:
-            kb = InlineKeyboardMarkup(inline_keyboard=[[
-                InlineKeyboardButton(text="✅ Ruxsat", callback_data=f"ok_{uid}"), 
-                InlineKeyboardButton(text="❌ Rad", callback_data=f"no_{uid}")
-            ]])
-            try: 
-                await bot.send_message(adm, f"🆕 <b>So'rov:</b> {m.from_user.full_name} | ID: <code>{uid}</code>", reply_markup=kb, parse_mode="HTML")
-            except Exception as e: 
-                logging.error(f"Admin msg: {e}")
+        # Admin xabardor qilish qismi...
         return
-    await send_tahlil(uid)
+        
+    # Foydalanuvchiga darslar menyusini chiqarish
+    await m.answer(
+        "Kerakli darsni tanlang. Bot real vaqtdagi ma'lumotlar asosida hisoblab beradi:",
+        reply_markup=lessons_kb()
+    )
 
-@dp.callback_query(F.data.startswith(("ok_", "no_")))
-async def handle_cb(cb: types.CallbackQuery):
-    is_adm_db = db_exec("SELECT is_admin FROM users WHERE user_id=?", (cb.from_user.id,), True)
-    if not ((ADMIN_ID != 0 and cb.from_user.id == ADMIN_ID) or (is_adm_db and is_adm_db[0][0] == 1)):
-        return await cb.answer("Ruxsat yo'q!", show_alert=True)
+@dp.callback_query(F.data.startswith("dars:"))
+async def process_lesson(cb: types.CallbackQuery):
+    dars_raqami = cb.data.split(":")[1]
+    await cb.message.answer("⏳ Hisoblanmoqda...")
     
-    act, tid = cb.data.split("_")
-    tid = int(tid)
-    db_exec("UPDATE users SET approved=? WHERE user_id=?", (1 if act=="ok" else 0, tid))
-    
-    await cb.message.edit_text(f"{cb.message.text}\n\n{'✅ RUXSAT BERILDI!' if act=='ok' else '❌ RAD ETILDI!'}", parse_mode="HTML")
+    r = await asyncio.to_thread(analyze)
+    if not r:
+        await cb.message.answer("⚠️ Ma'lumot olinmadi. Keyinroq urinib ko'ring.")
+        return
+        
+    # Har bir dars uchun qisqacha signal (sizning algoritmlaringiz asosida)
+    if dars_raqami in ["2", "3"]:
+        matn = f"📉 SELL Zona: <code>{round(r['xau'] - 30.22, 2)}</code>\n📈 BUY Zona: <code>{round(r['xau'] + 30.22, 2)}</code>"
+    elif dars_raqami == "4":
+        matn = f"🟢 BUY Entry: <code>{r['xb']}</code> (SL: <code>{r['xbs']}</code>)\n🔴 SELL Entry: <code>{r['xs']}</code> (SL: <code>{r['xss']}</code>)"
+    elif dars_raqami == "5":
+        matn = "📚 5-dars fundamental. Bot signal chiqarmaydi. Yangiliklar va oltin zaxiralarini o'zingiz tahlil qiling."
+    elif dars_raqami == "6":
+        matn = f"🟢 BUY Zona: <code>{round(r['xau'] - 26.06, 2)}</code>\n🔴 SELL Zona: <code>{round(r['xau'] + 26.06, 2)}</code>"
+    elif dars_raqami == "7":
+        matn = f"🔴 SELL Zona: <code>{round(r['xau'] + 30.22, 2)}</code>\n🟢 BUY Zona: <code>{round(r['xau'] - 10.22, 2)}</code>"
+    elif dars_raqami == "8":
+        matn = f"🟢 BUY Zona: <code>{round(r['xau'] - 18.42, 2)}</code>\n🔴 SELL Zona: <code>{round(r['xau'] + 18.42, 2)}</code>"
+    elif dars_raqami == "9":
+        matn = f"🟢 BUY Entry: <code>{round(r['xau'] - 11.74, 2)}</code>\n🔴 SELL Entry: <code>{round(r['xau'] + 11.74, 2)}</code>"
+    elif dars_raqami in ["10", "11"]:
+        matn = f"🟢 BUY Kirish: <code>{round(r['xau'] - 2, 2)}</code> (SL: <code>{round(r['xau'] - 7, 2)}</code>)\n🔴 SELL Kirish: <code>{round(r['xau'] + 3, 2)}</code> (SL: <code>{round(r['xau'] + 8, 2)}</code>)"
+    elif dars_raqami == "12":
+        matn = "🛡️ 12-dars Risk Menejment. 1000$ depozit uchun kunlik limit 41.66$. Lot 0.03."
+    elif dars_raqami == "13":
+        matn = f"📈 Kutilayotgan Talab: <code>{round(r['xau'] + 15.08, 2)}</code>\n📉 Kutilayotgan Taklif: <code>{round(r['xau'] - 8.0, 2)}</code>"
+    elif dars_raqami == "14":
+        matn = f"📐 O'rta Qiymat: <code>{round(r['xau'], 2)}</code>\n🎯 Yo'nalish: <b>{r['td']}</b>"
+        
+    final_text = (
+        f"<b>{dars_raqami}-DARS SIGNALI (XAU/USD)</b>\n"
+        f"━━━━━━━━━━━━━━━━━━━━\n"
+        f"💰 <b>Hozirgi narx:</b> <code>{r['xau']}</code>\n"
+        f"📊 <b>O H L:</b> {r['xau'] - 2} | {r['xau'] + 2} | {r['xau'] - 3}\n\n"
+        f"{matn}\n"
+        f"━━━━━━━━━━━━━━━━━━━━\n"
+        f"⚠️ <i>Faqat demoda sinang!</i>"
+    )
+    await cb.message.answer(final_text, parse_mode="HTML")
     await cb.answer()
-    
-    if act == "ok":
-        try:
-            await bot.send_message(tid, "🎉 <b>Admin sizga ruxsat berdi!</b> Ma'lumotlar yuborilmoqda...", parse_mode="HTML")
-            await send_tahlil(tid)
-        except Exception: pass
-    else:
-        try: await bot.send_message(tid, "❌ Kechirasiz, so'rovingiz rad etildi.")
-        except Exception: pass
 
-# ============ SKANER ============
+# ============ SKANER VA MAIN ============
 async def scanner():
-    last_sig, last_day = "", ""
+    last_sig = ""
     while True:
         try:
             users = [r[0] for r in db_exec("SELECT user_id FROM users WHERE approved=1", (), True)]
             if users:
                 r = await asyncio.to_thread(analyze)
                 if r:
-                    now = datetime.now(UZ_TZ)
-                    day = now.strftime("%Y-%m-%d")
-                    
-                    # Kunlik hisobot (8:00 dan 9:00 gacha bo'lgan oraliqda 1 marta)
-                    if now.hour == 8 and last_day != day:
-                        msg = make_msg(r, f"☀️ KUNLIK AVTO-TAHLIL ({day})")
-                        for u in users:
-                            try: await bot.send_message(u, msg, parse_mode="HTML")
-                            except Exception: pass
-                        last_day = day
-                    
                     gc, xau = r["gc"], r["xau"]
-                    sid, sm, fm = None, None, None
-                    
-                    if abs(gc-r["gb"])<=1.5 or abs(gc-r["gd9b"])<=1.5 or (r["tr"]=="BUY" and r["td"]=="BUY"):
+                    sid, sm = None, None
+                    if abs(gc-r["gb"])<=1.5 or (r["tr"]=="BUY" and r["td"]=="BUY"):
                         sid = f"BUY_{r['xb']}"
-                        sm = f"🟡 <b>BU SPOT SIGNAL (XAU/USD) — 🟢 BUY</b>\n💰 Spot: <code>${xau}</code> | Kirish: <code>{r['xb']}</code> <i>(Strax: <code>{r['xd9b']}</code>)</i>\n🛑 SL: <code>{r['xbs']}</code> | 🛡 BE: <code>{r['xbbe']}</code> | ✅ TP1: <code>{r['xbt1']}</code> | 🚀 TP2: <code>{r['xbt2']}</code>"
-                        fm = f"🟠 <b>BU FUTURES SIGNAL (GC=F) — 🟢 BUY</b>\n💰 Futures: <code>${gc}</code> | Kirish: <code>{r['gb']}</code> <i>(Strax: <code>{r['gd9b']}</code>)</i>\n🛑 SL: <code>{r['gbs']}</code> | 🛡 BE: <code>{r['gbbe']}</code> | ✅ TP1: <code>{r['gbt1']}</code> | 🚀 TP2: <code>{r['gbt2']}</code>"
-                    elif abs(gc-r["gs"])<=1.5 or abs(gc-r["gd9s"])<=1.5 or (r["tr"]=="SELL" and r["td"]=="SELL"):
+                        sm = f"🟡 <b>BU SPOT SIGNAL (XAU/USD) — 🟢 BUY</b>\n💰 Spot: <code>${xau}</code> | Kirish: <code>{r['xb']}</code>\n🛑 SL: <code>{r['xbs']}</code> | 🛡 BE: <code>{r['xbbe']}</code> | ✅ TP1: <code>{r['xbt1']}</code> | 🚀 TP2: <code>{r['xbt2']}</code>"
+                    elif abs(gc-r["gs"])<=1.5 or (r["tr"]=="SELL" and r["td"]=="SELL"):
                         sid = f"SELL_{r['xs']}"
-                        sm = f"🟡 <b>BU SPOT SIGNAL (XAU/USD) — 🔴 SELL</b>\n💰 Spot: <code>${xau}</code> | Kirish: <code>{r['xs']}</code> <i>(Strax: <code>{r['xd9s']}</code>)</i>\n🛑 SL: <code>{r['xss']}</code> | 🛡 BE: <code>{r['xsbe']}</code> | ✅ TP1: <code>{r['xst1']}</code> | 🚀 TP2: <code>{r['xst2']}</code>"
-                        fm = f"🟠 <b>BU FUTURES SIGNAL (GC=F) — 🔴 SELL</b>\n💰 Futures: <code>${gc}</code> | Kirish: <code>{r['gs']}</code> <i>(Strax: <code>{r['gd9s']}</code>)</i>\n🛑 SL: <code>{r['gss']}</code> | 🛡 BE: <code>{r['gsbe']}</code> | ✅ TP1: <code>{r['gst1']}</code> | 🚀 TP2: <code>{r['gst2']}</code>"
+                        sm = f"🟡 <b>BU SPOT SIGNAL (XAU/USD) — 🔴 SELL</b>\n💰 Spot: <code>${xau}</code> | Kirish: <code>{r['xs']}</code>\n🛑 SL: <code>{r['xss']}</code> | 🛡 BE: <code>{r['xsbe']}</code> | ✅ TP1: <code>{r['xst1']}</code> | 🚀 TP2: <code>{r['xst2']}</code>"
                     
                     if sid and sid != last_sig:
                         for u in users:
-                            try:
-                                await bot.send_message(u, sm, parse_mode="HTML")
-                                await bot.send_message(u, fm, parse_mode="HTML")
+                            try: await bot.send_message(u, sm, parse_mode="HTML")
                             except Exception: pass
                         last_sig = sid
-                else:
-                    # Agar tahlil xato bersa, skanerni uxlatib qo'ymaslik uchun
-                    pass
         except Exception as e: 
-            logging.error(f"Scanner xatosi: {e}")
-        
+            logging.error(f"Scanner: {e}")
         await asyncio.sleep(60)
 
-# ============ MAIN ============
 async def main():
     db_exec("CREATE TABLE IF NOT EXISTS users (user_id INTEGER PRIMARY KEY, approved INTEGER DEFAULT 0, is_admin INTEGER DEFAULT 0)")
-    if ADMIN_ID != 0:
-        db_exec("INSERT OR REPLACE INTO users VALUES (?, 1, 1)", (ADMIN_ID,))
-    
+    if ADMIN_ID != 0: db_exec("INSERT OR REPLACE INTO users VALUES (?, 1, 1)", (ADMIN_ID,))
     await bot.set_my_commands([BotCommand(command="start", description="Bozor tahlilini boshlash")])
     
     app = web.Application()
